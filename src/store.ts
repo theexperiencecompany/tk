@@ -6,6 +6,9 @@ import { type Origin, currentOrigin } from "./origin.ts"
 export const STEP_STATUSES = ["todo", "doing", "done", "blocked"] as const
 export type StepStatus = (typeof STEP_STATUSES)[number]
 export type TaskStatus = "active" | "blocked" | "done"
+export const PRIORITIES = ["p0", "p1", "p2", "p3"] as const
+export type Priority = (typeof PRIORITIES)[number]
+export const DEFAULT_PRIORITY: Priority = "p2"
 
 export interface Step {
   text: string
@@ -23,6 +26,8 @@ export interface Task {
   id: string
   title: string
   status: TaskStatus
+  group: string
+  priority: Priority
   origin: Origin
   created: string
   updated: string
@@ -39,16 +44,19 @@ const LOCK_WAIT_MS = 5_000
 
 const pathOf = (id: string) => join(DIR, `${id}.json`)
 
-export function checkId(id: string | undefined): string {
+export function checkId(id: string | undefined, what = "id"): string {
   if (!id || !ID_PATTERN.test(id)) {
-    throw new TkError(`bad id "${id ?? ""}": use lowercase letters, digits, "-", "_" or ".", up to 64 chars`)
+    throw new TkError(`bad ${what} "${id ?? ""}": use lowercase letters, digits, "-", "_" or ".", up to 64 chars`)
   }
   return id
 }
 
 function readFile(id: string): Task | null {
   try {
-    return JSON.parse(readFileSync(pathOf(id), "utf8")) as Task
+    const task = JSON.parse(readFileSync(pathOf(id), "utf8")) as Task
+    task.group ??= ""
+    task.priority ??= DEFAULT_PRIORITY
+    return task
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
     throw error
@@ -103,7 +111,17 @@ function withLock<T>(id: string, fn: () => T): T {
 
 const now = () => new Date().toISOString()
 
-export function create(id: string, title: string, steps: string[]): Task {
+export function checkPriority(value: string | undefined): Priority {
+  if (!PRIORITIES.includes(value as Priority)) throw new TkError(`priority must be one of ${PRIORITIES.join(", ")} (p0 is most urgent)`)
+  return value as Priority
+}
+
+export interface NewTask {
+  group: string
+  priority: Priority
+}
+
+export function create(id: string, title: string, steps: string[], options: NewTask): Task {
   checkId(id)
   if (!title.trim()) throw new TkError("a task needs a title")
   return withLock(id, () => {
@@ -114,6 +132,8 @@ export function create(id: string, title: string, steps: string[]): Task {
       id,
       title: title.trim(),
       status: "active",
+      group: options.group,
+      priority: options.priority,
       origin,
       created: at,
       updated: at,
