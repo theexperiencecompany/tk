@@ -12,6 +12,7 @@ import {
   move,
   newStep,
   nameAgent,
+  now,
   list,
   remove,
   stepAt,
@@ -187,6 +188,7 @@ function run(args: string[]): string | null {
       return render(
         update(need(id, "id"), (task) => {
           const step = stepAt(task, number)
+          if (step.status !== status) step.changed = now()
           step.status = status as StepStatus
           if (note) step.note = checkText(note, "note")
           if (status !== "done" && status !== "blocked") task.status = "active"

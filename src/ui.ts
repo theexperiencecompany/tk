@@ -14,12 +14,13 @@ const REFRESH_MS = 5_000
 const STUCK_AFTER_MS = 20 * 60_000
 const FLASH_MS = 3_000
 const PAD = 3
-const LIST_MAX = 60
+const LIST_MAX = 66
 const LIST_ALONE_MAX = 100
 const LIST_MIN = 30
 const DETAIL_MIN = 30
 const INDENT = 2
 const STEP_INDENT = 2
+const BAR = 6
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 const SPINNER_MS = 80
 
@@ -75,10 +76,11 @@ interface Live {
 type Mode = "themes" | "agents"
 type Row =
   | { kind: "gap" }
+  | { kind: "now"; key: string; task: Task; step: Step }
   | { kind: "agent"; key: string; name: string; session: string; tasks: Task[] }
   | { kind: "group"; key: string; name: string; tasks: Task[] }
   | { kind: "task"; key: string; task: Task }
-type Selectable = Exclude<Row, { kind: "gap" }>
+type Selectable = Exclude<Row, { kind: "gap" | "now" }>
 
 interface Editing {
   row: Selectable
@@ -125,7 +127,9 @@ function ago(iso: string): string {
 
 function shown(task: Task): Shown {
   if (task.status === "done") return "done"
-  if (task.steps.some((step) => step.status === "you")) return "you"
+  // Work in progress outranks a waiting question: the question still shows on the step line under it.
+  const working = task.steps.some((step) => step.status === "doing")
+  if (!working && task.steps.some((step) => step.status === "you")) return "you"
   if (task.status === "blocked") return "blocked"
   if (task.steps.every((step) => step.status === "todo")) return "queued"
   const quiet = Date.now() - Date.parse(task.updated) > STUCK_AFTER_MS
@@ -181,7 +185,16 @@ function bucket(items: Task[], key: (task: Task) => string): [string, Task[]][] 
 const firstCreated = (group: Task[]) => group.map((task) => task.created).sort()[0]
 
 function taskRows(parent: string, own: Task[]): Row[] {
-  return own.sort(inOrder).map((task): Row => ({ kind: "task", key: taskKey(parent, task.id), task }))
+  return own.sort(inOrder).flatMap((task): Row[] => {
+    const key = taskKey(parent, task.id)
+    return [{ kind: "task", key, task }, ...happening(task).map((step) => ({ kind: "now", key, task, step }) as const)]
+  })
+}
+
+/** What is happening on a task right now: the step in progress and the first one waiting on you. */
+function happening(task: Task): Step[] {
+  if (task.status === "done") return []
+  return (["doing", "you"] as const).flatMap((status) => task.steps.find((step) => step.status === status) ?? [])
 }
 
 /** Every agent that touched a task: the one that started it, and any that added a step. */
@@ -210,8 +223,8 @@ function rows(): Row[] {
     ])
 }
 
-const selectable = (all: Row[]): Selectable[] => all.filter((row): row is Selectable => row.kind !== "gap")
-const current = (): Selectable | undefined => selectable(rows()).find((row) => row.key === highlighted)
+const selectable = (all: Row[]): Selectable[] => all.filter((row): row is Selectable => row.kind !== "gap" && row.kind !== "now")
+const selected = (): Selectable | undefined => selectable(rows()).find((row) => row.key === highlighted)
 
 function reload(): void {
   tasks = list()
@@ -248,16 +261,18 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
     const { task } = row
     const state = shown(task)
     const done = task.steps.filter((step) => step.status === "done").length
-    // Right side, at a glance: needs you, or how far along; urgency before it.
-    const side = state === "you" ? "needs you" : `${done}/${task.steps.length}`
+    // Right side, at a glance: how far along, with urgency before it.
+    const count = `${done}/${task.steps.length}`.padStart(5)
     const { tag, color } = PRIORITY[task.priority]
-    const sideX = right - side.length
-    const tagX = tag ? sideX - tag.length - 2 : sideX
+    const barX = right - count.length - 1 - BAR
+    const tagX = tag ? barX - tag.length - 2 : barX
     const x = area.x + PAD + INDENT
     text(frame, x, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
     text(frame, x + 2, y, truncate(task.title, tagX - x - 4), { fg: state === "done" ? C.faint : C.text, bg, bold: row.key === highlighted })
     if (tag) text(frame, tagX, y, tag, { fg: color, bg, bold: task.priority === "p0" })
-    text(frame, sideX, y, side, { fg: state === "you" ? C.pink : C.faint, bg, bold: state === "you" })
+    const progressColor = state === "done" || state === "active" ? C.green : C.muted
+    drawProgress(frame, barX, y, BAR, task.steps.length ? done / task.steps.length : 0, progressColor, bg)
+    text(frame, right - count.length, y, count, { fg: C.faint, bg })
     return
   }
   const open = row.tasks.filter((task) => task.status !== "done").length
@@ -268,6 +283,16 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
   if (needs && collapsed.has(row.key)) text(frame, x + 2, y, `◆ ${needs}`, { fg: C.pink, bg })
   const count = `${open} open`
   text(frame, right - count.length, y, count, { fg: C.faint, bg })
+}
+
+/** The line under a task saying what is happening now, in muted text with the step's own mark. */
+function drawNow(frame: Frame, area: Rect, y: number, row: Extract<Row, { kind: "now" }>): void {
+  const bg = selection(frame, area, y, row.key)
+  const x = area.x + PAD + INDENT + 2
+  const { icon, style } = STEP[row.step.status]
+  text(frame, x, y, "↳ ", { fg: C.faint, bg })
+  text(frame, x + 2, y, row.step.status === "doing" ? iconOf(frame, "active") : icon, { ...(style as object), bg, bold: false } as StyleInput)
+  text(frame, x + 4, y, truncate(row.step.text, area.x + area.columns - PAD - x - 4), { fg: C.muted, bg })
 }
 
 /** Where an agent runs: the origin of a task it started, else of one it worked on. */
@@ -282,14 +307,15 @@ function badge(frame: Frame, x: number, y: number, app: { label: string; bg: str
 function drawList(frame: Frame, area: Rect): void {
   const all = rows()
   const at = all.findIndex((row) => row.kind !== "gap" && row.key === highlighted)
-  const end = at
+  const end = all.findLastIndex((row) => row.kind !== "gap" && row.key === highlighted)
   if (at - 1 < offset) offset = Math.max(0, at - 2)
   if (end >= offset + area.rows) offset = end + 1 - area.rows
   lineKeys = new Map()
   all.slice(offset, offset + area.rows).forEach((row, index) => {
     if (row.kind === "gap") return
     lineKeys.set(area.y + index, row.key)
-    drawRow(frame, area, area.y + index, row)
+    if (row.kind === "now") drawNow(frame, area, area.y + index, row)
+    else drawRow(frame, area, area.y + index, row)
   })
 }
 
@@ -346,19 +372,32 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
   for (const step of task.steps) drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by)
 }
 
+/** How a step sits: under its task with an arrow (in a heading's overview); brief drops who, when, and notes but "needs you". */
+interface StepLayout {
+  nested: boolean
+  brief: boolean
+}
+const OWN_STEP: StepLayout = { nested: false, brief: false }
+const NEST = "  ↳ "
+
 /** One step: its mark, text, a needs-you tag, who added it (when it is not the owner) and when, then its note. */
-function drawStep(frame: Frame, out: ReturnType<typeof detailWriter>, area: Rect, step: Step, by: string): void {
+function drawStep(frame: Frame, out: ReturnType<typeof detailWriter>, outer: Rect, step: Step, by: string, layout = OWN_STEP): void {
+  const lead = layout.nested ? NEST.length : 0
+  const area = { ...outer, x: outer.x + lead, columns: outer.columns - lead }
   const { icon, style } = STEP[step.status]
   const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
   const needsYou = step.status === "you"
   const label = needsYou ? " needs you " : ""
-  const meta = `${by ? `${agentName(by)} · ` : ""}${ago(step.added)}`
+  const when = step.status === "todo" ? "" : ago(step.changed)
+  const meta = layout.brief ? "" : [by && agentName(by), when].filter(Boolean).join(" · ")
   const side = meta.length + (label ? label.length + 2 : 0)
   const width = area.columns - STEP_INDENT - side - 2
   wrap(step.text, width).forEach((part, index) =>
-    out.line((x) => {
+    out.line((outerX) => {
       const y = out.y()
+      const x = outerX + lead
       if (index === 0) {
+        if (layout.nested) text(frame, outerX, y, NEST, fg(C.faint))
         text(frame, x, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
         const right = x + area.columns
         if (label) pill(frame, right - label.length, y, label.trim(), C.pink)
@@ -367,10 +406,10 @@ function drawStep(frame: Frame, out: ReturnType<typeof detailWriter>, area: Rect
       text(frame, x + STEP_INDENT, y, part, textStyle, area)
     }),
   )
-  if (!step.note) return
+  if (!step.note || (layout.brief && !needsYou)) return
   const noteStyle = needsYou ? fg(C.pink) : fg(C.faint)
   const note = needsYou ? step.note : `↳ ${step.note}`
-  wrap(note, area.columns - STEP_INDENT).forEach((part) => out.line((x) => text(frame, x + STEP_INDENT, out.y(), part, noteStyle, area)))
+  wrap(note, area.columns - STEP_INDENT).forEach((part) => out.line((x) => text(frame, x + lead + STEP_INDENT, out.y(), part, noteStyle, area)))
 }
 
 /** How a set of tasks stands: a count per state and a done bar. */
@@ -395,16 +434,17 @@ function drawGroupDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
   out.title(row.name)
   out.space()
   drawSummary(frame, out, row.tasks, (x) => x)
-  out.space()
   for (const task of [...row.tasks].sort(inOrder)) {
+    out.space()
     const state = shown(task)
     const done = task.steps.filter((step) => step.status === "done").length
     out.line((x) => {
       const count = `${done}/${task.steps.length}`
       text(frame, x, out.y(), iconOf(frame, state), fg(SHOWN[state].color))
-      text(frame, x + 2, out.y(), truncate(task.title, area.columns - count.length - 4), fg(state === "done" ? C.faint : C.text))
+      text(frame, x + 2, out.y(), truncate(task.title, area.columns - count.length - 4), fg(state === "done" ? C.faint : C.text, { bold: true }))
       text(frame, x + area.columns - count.length, out.y(), count, fg(C.faint))
     })
+    for (const step of task.steps) drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by, { nested: true, brief: true })
   }
 }
 
@@ -419,7 +459,7 @@ function drawAgentDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
   for (const task of [...row.tasks].sort((a, b) => latest(b).localeCompare(latest(a)))) {
     out.space()
     out.line((x) => text(frame, x, out.y(), truncate(task.title, area.columns), fg(C.text, { bold: true })))
-    for (const step of mine(task)) drawStep(frame, out, area, step, "")
+    for (const step of mine(task)) drawStep(frame, out, area, step, "", { nested: true, brief: false })
     if (!mine(task).length) out.line((x) => text(frame, x + STEP_INDENT, out.y(), "started this ask", fg(C.faint)))
   }
 }
@@ -547,7 +587,7 @@ function save(row: Selectable, value: string): void {
 
 export function view(frame: Frame): void {
   const [header, , body, , footer] = split(frame.rect, "rows", [1, 1, -1, 1, 1])
-  const row = current()
+  const row = selected()
   drawHeader(frame, header)
   drawFooter(frame, footer, row)
   if (tasks.length === 0) {
@@ -581,7 +621,7 @@ function move(by: number): void {
 }
 
 function enter(): void {
-  const row = current()
+  const row = selected()
   if (!row || row.kind === "task") {
     detailOpen = !detailOpen
     return
@@ -591,7 +631,7 @@ function enter(): void {
 }
 
 function startRename(): void {
-  const row = current()
+  const row = selected()
   if (!row) return
   const value = row.kind === "task" ? row.task.title : row.kind === "group" ? row.name : (names[row.session] ?? row.name)
   editing = { row, value }

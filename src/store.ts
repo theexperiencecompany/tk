@@ -17,6 +17,8 @@ export interface Step {
   /** The agent session that added it, so a subagent's steps show whose they are. */
   by: string
   added: string
+  /** When its status last changed: when it was started, done, or handed to you. */
+  changed: string
 }
 
 export interface LogEntry {
@@ -64,10 +66,12 @@ function readFile(id: string): Task | null {
     task.group ??= ""
     task.priority ??= DEFAULT_PRIORITY
     task.description ??= ""
-    for (const step of task.steps) {
+    task.steps.forEach((step, index) => {
       step.by ??= task.origin.session
       step.added ??= task.created
-    }
+      // Steps written before "changed" existed: their last status change is in the log.
+      step.changed ??= task.log.findLast((entry) => entry.text.startsWith(`step ${index + 1} `))?.at ?? step.added
+    })
     task.order ??= Date.parse(task.created)
     return task
   } catch (error) {
@@ -122,7 +126,7 @@ function withLock<T>(id: string, fn: () => T): T {
   }
 }
 
-const now = () => new Date().toISOString()
+export const now = () => new Date().toISOString()
 
 const AGENTS = join(DIR, ".agents")
 
@@ -211,7 +215,7 @@ export function create(id: string, title: string, steps: string[], options: NewT
 
 /** A new step, stamped with the agent adding it and when. */
 export function newStep(text: string): Step {
-  return { text: checkText(text, "step"), status: "todo", note: "", by: currentOrigin().session, added: now() }
+  return { text: checkText(text, "step"), status: "todo", note: "", by: currentOrigin().session, added: now(), changed: now() }
 }
 
 /** Applies a change to a task under its lock; the change returns the line it logs. */
