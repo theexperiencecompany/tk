@@ -28,6 +28,7 @@ const C = {
   text: "#ededed",
   muted: "#a1a1a1",
   faint: "#6e6e6e",
+  dim: "#3f3f3f",
   rule: "#2e2e2e",
   raised: "#262f3d",
   blue: "#52a8ff",
@@ -249,7 +250,7 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
     const { tag, color } = PRIORITY[task.priority]
     const tagX = tag ? right - tag.length : right
     const x = area.x + PAD + INDENT * row.depth
-    text(frame, x, y, `${row.number}`.padStart(2), { fg: C.faint, bg })
+    text(frame, x, y, `${row.number}`.padStart(2), { fg: C.dim, bg })
     text(frame, x + 3, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
     text(frame, x + 5, y, truncate(task.title, tagX - x - 7), { fg: state === "done" ? C.faint : C.text, bg, bold: row.key === highlighted })
     if (tag) text(frame, tagX, y, tag, { fg: color, bg, bold: task.priority === "p0" })
@@ -345,7 +346,7 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
       out.line((x) => {
         const y = out.y()
         if (index === 0) {
-          text(frame, x, y, `${number + 1}`.padStart(2), fg(C.faint))
+          text(frame, x, y, `${number + 1}`.padStart(2), fg(C.dim))
           text(frame, x + 3, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
           if (needsYou) pill(frame, x + area.columns - label.length, y, label.trim(), C.pink)
         }
@@ -404,11 +405,11 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
     return
   }
   const enter: [string, string] =
-    row && row.kind !== "task" ? ["enter", collapsed.has(row.key) ? "expand" : "collapse"] : ["enter", "show details"]
+    row && row.kind !== "task" ? ["enter", collapsed.has(row.key) ? "expand" : "collapse"] : ["enter", detailOpen ? "hide details" : "show details"]
   const hints: [string, string][] = [
     ["↑↓", "move"],
     enter,
-    ...(detailOpen ? [["esc", "hide details"] as [string, string]] : []),
+    ["esc", detailOpen ? "hide details" : "show details"],
     ["r", "rename"],
     ["q", "quit"],
   ]
@@ -537,7 +538,7 @@ function move(by: number): void {
 function enter(): void {
   const row = current()
   if (!row || row.kind === "task") {
-    detailOpen = true
+    detailOpen = !detailOpen
     return
   }
   if (collapsed.has(row.key)) collapsed.delete(row.key)
@@ -576,7 +577,7 @@ export function keys(key: { name: string; text?: string; mouse?: Mouse }, stop: 
   else if (name === "up" || name === "k") move(-1)
   else if (name === "r") startRename()
   else if (name === "enter") enter()
-  else if (name === "escape") detailOpen = false
+  else if (name === "escape") detailOpen = !detailOpen
   else return false
   return true
 }
