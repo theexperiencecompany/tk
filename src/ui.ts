@@ -21,6 +21,9 @@ const LIST_MIN = 30
 const DETAIL_MIN = 30
 const INDENT = 2
 const STEP_INDENT = 5
+/** Where a task's title starts after its number and icon. */
+const TITLE_OFFSET = 5
+const DESCRIPTION_LINES = 2
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 const SPINNER_MS = 80
 
@@ -79,7 +82,8 @@ type Row =
   | { kind: "agent"; key: string; name: string; tasks: Task[] }
   | { kind: "group"; key: string; name: string; agent: string; tasks: Task[] }
   | { kind: "task"; key: string; task: Task; depth: number; number: number }
-type Selectable = Exclude<Row, { kind: "gap" }>
+  | { kind: "description"; key: string; text: string; depth: number }
+type Selectable = Exclude<Row, { kind: "gap" | "description" }>
 
 interface Editing {
   row: Selectable
@@ -97,6 +101,8 @@ const collapsed = new Set<string>()
 /** The list's width once someone drags the divider; null keeps the automatic width. */
 let listWidth: number | null = null
 let dragging = false
+/** The list's width in the last frame, so descriptions wrap to fit it. */
+let listColumns = LIST_MAX
 /** Where the last frame drew the divider and each selectable line, for the mouse. */
 let dividerX = -1
 let lineKeys = new Map<number, string>()
@@ -183,7 +189,13 @@ const firstCreated = (group: Task[]) => group.map((task) => task.created).sort()
 const byCreation = ([, ta]: [string, Task[]], [, tb]: [string, Task[]]) => firstCreated(ta).localeCompare(firstCreated(tb))
 
 function taskRows(own: Task[], depth: number): Row[] {
-  return own.sort(inOrder).map((task, index) => ({ kind: "task", key: taskKey(task.id), task, depth, number: index + 1 }))
+  return own.sort(inOrder).flatMap((task, index): Row[] => {
+    const key = taskKey(task.id)
+    const title: Row = { kind: "task", key, task, depth, number: index + 1 }
+    const width = listColumns - PAD * 2 - INDENT * depth - TITLE_OFFSET
+    const lines = wrap(task.description, Math.max(10, width)).slice(0, DESCRIPTION_LINES)
+    return [title, ...lines.map((line): Row => ({ kind: "description", key, text: line, depth }))]
+  })
 }
 
 function rows(): Row[] {
@@ -210,7 +222,7 @@ function rows(): Row[] {
     })
 }
 
-const selectable = (all: Row[]): Selectable[] => all.filter((row): row is Selectable => row.kind !== "gap")
+const selectable = (all: Row[]): Selectable[] => all.filter((row): row is Selectable => row.kind !== "gap" && row.kind !== "description")
 const current = (): Selectable | undefined => selectable(rows()).find((row) => row.key === highlighted)
 
 function reload(): void {
@@ -273,14 +285,23 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
 }
 
 function drawList(frame: Frame, area: Rect): void {
+  if (listColumns !== area.columns) listColumns = area.columns
   const all = rows()
   const at = all.findIndex((row) => row.kind !== "gap" && row.key === highlighted)
+  let end = at
+  while (all[end + 1]?.kind === "description") end++
   if (at - 1 < offset) offset = Math.max(0, at - 2)
-  if (at >= offset + area.rows) offset = at + 1 - area.rows
+  if (end >= offset + area.rows) offset = end + 1 - area.rows
   lineKeys = new Map()
   all.slice(offset, offset + area.rows).forEach((row, index) => {
     if (row.kind === "gap") return
     lineKeys.set(area.y + index, row.key)
+    if (row.kind === "description") {
+      const bg = selection(frame, area, area.y + index, row.key)
+      const x = area.x + PAD + INDENT * row.depth + TITLE_OFFSET
+      text(frame, x, area.y + index, row.text, { fg: C.faint, bg }, area)
+      return
+    }
     drawRow(frame, area, area.y + index, row)
   })
 }
@@ -321,6 +342,7 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
   const state = shown(task)
   const done = task.steps.filter((step) => step.status === "done").length
   out.title(task.title)
+  if (task.description) for (const part of wrap(task.description, area.columns)) out.line((x) => text(frame, x, out.y(), part, fg(C.muted), area))
   out.space()
   out.line((x) => {
     const y = out.y()

@@ -28,6 +28,8 @@ export interface Task {
   status: TaskStatus
   group: string
   priority: Priority
+  /** One sentence on what changes and why, shown under the title. */
+  description: string
   origin: Origin
   created: string
   updated: string
@@ -56,6 +58,7 @@ function readFile(id: string): Task | null {
     const task = JSON.parse(readFileSync(pathOf(id), "utf8")) as Task
     task.group ??= ""
     task.priority ??= DEFAULT_PRIORITY
+    task.description ??= ""
     return task
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
@@ -139,7 +142,7 @@ export function nameAgent(id: string, name: string): string {
 }
 
 /** Longest title, step and note, so the viewer stays skimmable. */
-export const MAX = { title: 50, step: 50, note: 60, group: 20, agent: 30 } as const
+export const MAX = { title: 50, description: 90, step: 50, note: 60, group: 20, agent: 30 } as const
 
 /** A group name: an id short enough to read as a heading. */
 export function checkGroup(value: string | undefined): string {
@@ -168,6 +171,7 @@ export function checkPriority(value: string | undefined): Priority {
 export interface NewTask {
   group: string
   priority: Priority
+  description: string
 }
 
 export function create(id: string, title: string, steps: string[], options: NewTask): Task {
@@ -184,6 +188,7 @@ export function create(id: string, title: string, steps: string[], options: NewT
       status: "active",
       group: options.group,
       priority: options.priority,
+      description: options.description,
       origin,
       created: at,
       updated: at,
