@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs tk from wherever this file is linked, e.g. ~/.local/bin/tk.
+here=$(dirname "$(readlink -f "$0")")
+exec node --no-warnings "$here/../src/cli.ts" "$@"

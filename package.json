@@ -4,5 +4,14 @@
   "type": "module",
   "dependencies": {
     "tui": "0.4.1"
+  },
+  "bin": {
+    "tk": "bin/tk"
+  },
+  "scripts": {
+    "screenshot": "node --no-warnings scripts/screenshot.ts && rsvg-convert -z 2 docs/screenshot.svg -o docs/screenshot.png && rm docs/screenshot.svg"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
