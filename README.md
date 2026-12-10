@@ -2,7 +2,7 @@
 
 A task tracker for coding agents, with a live terminal viewer for the person watching them.
 
-Agents log long work step by step with a small CLI. You keep `tk ui` open on a side monitor and see what each agent is doing, what is left, and what needs you.
+Agents log long work step by step with a small CLI. You keep `tk ui` open on a side monitor and see what each agent is doing, what is left, and which steps are for humans.
 
 ![tk ui](docs/screenshot.png)
 
