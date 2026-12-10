@@ -1,4 +1,4 @@
-// Renders the viewer on made-up tasks and writes docs/screenshot.svg (converted to PNG for the README), for the README.
+// Renders the viewer on made-up tasks and writes docs/screenshot.svg; pnpm screenshot turns it into the README image.
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -89,7 +89,7 @@ for (let y = 0; y < ROWS; y++) {
 const width = COLUMNS * CELL_W
 const height = ROWS * CELL_H
 writeFileSync(
-  new URL("../docs/screenshot.svg (converted to PNG for the README)", import.meta.url),
+  new URL("../docs/screenshot.svg", import.meta.url),
   `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" font-family="Menlo, monospace" font-size="14">` +
     `<rect width="${width}" height="${height}" fill="${BACKGROUND}"/>${parts.join("")}</svg>\n`,
 )
