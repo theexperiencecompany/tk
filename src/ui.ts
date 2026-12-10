@@ -35,6 +35,7 @@ const C = {
   amber: "#ffb224",
   red: "#ff6166",
   pink: "#f472b6",
+  pinkSoft: "#a8708f",
 } as const
 const fg = (color: string, extra: StyleInput = {}): StyleInput => ({ fg: color, ...(extra as object) }) as StyleInput
 
@@ -53,6 +54,7 @@ const STEP: Record<StepStatus, { icon: string; style: StyleInput }> = {
   done: { icon: "✓", style: fg(C.green) },
   doing: { icon: "▸", style: fg(C.amber, { bold: true }) },
   you: { icon: "◆", style: fg(C.pink, { bold: true }) },
+  "you-later": { icon: "◇", style: fg(C.pinkSoft) },
   todo: { icon: "○", style: fg(C.faint) },
   blocked: { icon: "✕", style: fg(C.red, { bold: true }) },
 }
@@ -131,7 +133,7 @@ function shown(task: Task): Shown {
   const working = task.steps.some((step) => step.status === "doing")
   if (!working && task.steps.some((step) => step.status === "you")) return "you"
   if (task.status === "blocked") return "blocked"
-  if (task.steps.every((step) => step.status === "todo")) return "queued"
+  if (task.steps.every((step) => step.status === "todo" || step.status === "you-later")) return "queued"
   const quiet = Date.now() - Date.parse(task.updated) > STUCK_AFTER_MS
   return quiet && live.get(task.origin.session)?.status !== "working" ? "stuck" : "active"
 }
@@ -278,21 +280,30 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
   const open = row.tasks.filter((task) => task.status !== "done").length
   let x = text(frame, area.x + PAD, y, `${collapsed.has(row.key) ? "▸" : "▾"} `, { fg: C.faint, bg })
   if (row.kind === "agent") x = badge(frame, x, y, appBadge(originOf(row.session))) + 1
-  x = text(frame, x, y, truncate(row.name, right - x - 14), { fg: C.text, bg, bold: true })
-  const needs = row.tasks.filter((task) => shown(task) === "you").length
-  if (needs && collapsed.has(row.key)) text(frame, x + 2, y, `◆ ${needs}`, { fg: C.pink, bg })
-  const count = `${open} open`
-  text(frame, right - count.length, y, count, { fg: C.faint, bg })
+  x = text(frame, x, y, truncate(row.name, right - x - 24), { fg: C.text, bg, bold: true })
+  // Right side, right to left: open tasks, then how many will need you, then how many need you now.
+  const now = needsNow(row.tasks)
+  const parts: [string, string][] = [
+    [`${open} open`, C.faint],
+    ...(willNeed(row.tasks) ? [[`◇ ${willNeed(row.tasks)}`, C.pinkSoft] as [string, string]] : []),
+    ...(now ? [[`◆ ${now}`, C.pink] as [string, string]] : []),
+  ]
+  let at = right
+  for (const [label, color] of parts) {
+    at -= label.length
+    text(frame, at, y, label, { fg: color, bg })
+    at -= 2
+  }
 }
 
 /** The line under a task saying what is happening now, in muted text with the step's own mark. */
 function drawNow(frame: Frame, area: Rect, y: number, row: Extract<Row, { kind: "now" }>): void {
   const bg = selection(frame, area, y, row.key)
+  // Lined up under the task's title, so it reads as that task's current state.
   const x = area.x + PAD + INDENT + 2
   const { icon, style } = STEP[row.step.status]
-  text(frame, x, y, "↳ ", { fg: C.faint, bg })
-  text(frame, x + 2, y, row.step.status === "doing" ? iconOf(frame, "active") : icon, { ...(style as object), bg, bold: false } as StyleInput)
-  text(frame, x + 4, y, truncate(row.step.text, area.x + area.columns - PAD - x - 4), { fg: C.muted, bg })
+  text(frame, x, y, row.step.status === "doing" ? iconOf(frame, "active") : icon, { ...(style as object), bg, bold: false } as StyleInput)
+  text(frame, x + 2, y, truncate(row.step.text, area.x + area.columns - PAD - x - 2), { fg: C.muted, bg })
 }
 
 /** Where an agent runs: the origin of a task it started, else of one it worked on. */
@@ -387,7 +398,8 @@ function drawStep(frame: Frame, out: ReturnType<typeof detailWriter>, outer: Rec
   const { icon, style } = STEP[step.status]
   const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
   const needsYou = step.status === "you"
-  const label = needsYou ? " needs you " : ""
+  const later = step.status === "you-later"
+  const label = needsYou ? " needs you " : later ? "will need you" : ""
   const when = step.status === "todo" ? "" : ago(step.changed)
   const meta = layout.brief ? "" : [by && agentName(by), when].filter(Boolean).join(" · ")
   const side = meta.length + (label ? label.length + 2 : 0)
@@ -400,15 +412,16 @@ function drawStep(frame: Frame, out: ReturnType<typeof detailWriter>, outer: Rec
         if (layout.nested) text(frame, outerX, y, NEST, fg(C.faint))
         text(frame, x, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
         const right = x + area.columns
-        if (label) pill(frame, right - label.length, y, label.trim(), C.pink)
+        if (needsYou) pill(frame, right - label.length, y, label.trim(), C.pink)
+        else if (later) text(frame, right - label.length, y, label, fg(C.pinkSoft))
         text(frame, right - side, y, meta, fg(C.faint))
       }
       text(frame, x + STEP_INDENT, y, part, textStyle, area)
     }),
   )
-  if (!step.note || (layout.brief && !needsYou)) return
-  const noteStyle = needsYou ? fg(C.pink) : fg(C.faint)
-  const note = needsYou ? step.note : `↳ ${step.note}`
+  if (!step.note || (layout.brief && !needsYou && !later)) return
+  const noteStyle = needsYou ? fg(C.pink) : later ? fg(C.pinkSoft) : fg(C.faint)
+  const note = needsYou || later ? step.note : `↳ ${step.note}`
   wrap(note, area.columns - STEP_INDENT).forEach((part) => out.line((x) => text(frame, x + lead + STEP_INDENT, out.y(), part, noteStyle, area)))
 }
 
@@ -469,13 +482,27 @@ function drawHeader(frame: Frame, area: Rect): void {
   for (const [each, label] of [["themes", "By theme"], ["agents", "By agent"]] as const)
     x = text(frame, x, area.y, ` ${label} `, each === mode ? { fg: C.text, bg: C.raised, bold: true } : fg(C.faint)) + 1
   x += 2
-  for (const state of Object.keys(SHOWN_ORDER) as Shown[]) {
-    const count = tasks.filter((task) => shown(task) === state).length
+  // Attention first (needs you now, will need you), then how the work stands.
+  const counts: { icon: string; color: string; label: string; count: number }[] = [
+    { icon: "◆", color: C.pink, label: "needs you", count: needsNow(tasks) },
+    { icon: "◇", color: C.pinkSoft, label: "will need you", count: willNeed(tasks) },
+    ...(["stuck", "blocked", "active", "queued", "done"] as const).map((state) => ({
+      ...SHOWN[state],
+      count: tasks.filter((task) => shown(task) === state).length,
+    })),
+  ]
+  for (const { icon, color, label, count } of counts) {
     if (count === 0) continue
-    x = text(frame, x, area.y, `${SHOWN[state].icon} `, fg(SHOWN[state].color))
-    x = text(frame, x, area.y, `${count} ${SHOWN[state].label}`, fg(C.muted)) + 3
+    x = text(frame, x, area.y, `${icon} `, fg(color))
+    x = text(frame, x, area.y, `${count} ${label}`, fg(C.muted)) + 3
   }
 }
+
+/** Open tasks with a step that needs the user now, and with one that will need them later. */
+const waitingOn = (status: StepStatus) => (own: Task[]) =>
+  own.filter((task) => task.status !== "done" && task.steps.some((step) => step.status === status)).length
+const needsNow = waitingOn("you")
+const willNeed = waitingOn("you-later")
 
 function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void {
   if (Date.now() < flash.until) {

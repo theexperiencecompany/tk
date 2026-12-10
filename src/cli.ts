@@ -31,7 +31,8 @@ Start and plan
 Progress
   tk step <id> <n> doing                   start step n
   tk step <id> <n> done ["<note>"]         finish step n, with what changed
-  tk step <id> <n> you "<what you need>"   step n needs the user
+  tk step <id> <n> you "<what you need>"   step n needs the user now; the work waits on it
+  tk step <id> <n> you-later "<what>"      step n will need the user when it comes up
   tk step <id> <n> todo|blocked            reset or block one step
   tk note <id> "<text>"                    log progress without changing a step
   tk block <id> "<reason>"                 the whole task is stuck
@@ -67,7 +68,7 @@ Writing tasks
   Steps: under 50 chars, no files, commands or code. Notes: one short phrase.
   Order: tasks show in the order they were created; tk move fixes the flow.
   Finish line: steps run to delivery, e.g. "Checks pass locally",
-         "PR open, CI green", "Ready to merge" (a you step when the user merges).
+         "PR open, CI green", "Ready to merge" (you-later until it is actually waiting, then you).
   Agent names under 30 chars. Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
@@ -78,7 +79,7 @@ Example
   tk step gaia-signins 1 done "found 3 expired"
   tk step gaia-signins 2 you "Approve the renewal schedule"`
 
-const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", you: "[?]", done: "[x]", blocked: "[!]" }
+const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", you: "[?]", "you-later": "[~]", done: "[x]", blocked: "[!]" }
 
 function render(task: Task): string {
   const done = task.steps.filter((step) => step.status === "done").length
