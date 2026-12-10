@@ -52,9 +52,9 @@ as("subagent-c", () => {
 })
 store.update("action-page", (task) => {
   task.steps[0].status = "done"
-  task.steps[1].status = "you"
+  task.steps[1].human = true
   task.steps[1].note = "Pick one of the two prototypes"
-  return "needs you"
+  return "for humans"
 })
 store.update("tracker", (task) => {
   for (const step of task.steps) step.status = "done"

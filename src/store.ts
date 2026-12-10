@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { type Origin, currentOrigin } from "./origin.ts"
 
-export const STEP_STATUSES = ["todo", "doing", "you", "you-later", "done", "blocked"] as const
+export const STEP_STATUSES = ["todo", "doing", "done", "blocked"] as const
 export type StepStatus = (typeof STEP_STATUSES)[number]
 export type TaskStatus = "active" | "blocked" | "done"
 export const PRIORITIES = ["p0", "p1", "p2", "p3"] as const
@@ -17,8 +17,10 @@ export interface Step {
   /** The agent session that added it, so a subagent's steps show whose they are. */
   by: string
   added: string
-  /** When its status last changed: when it was started, done, or handed to you. */
+  /** When its status last changed: when it was started or done. */
   changed: string
+  /** A step a person does, not an agent: an approval, a login, a pick, a merge. */
+  human: boolean
 }
 
 export interface LogEntry {
@@ -69,6 +71,7 @@ function readFile(id: string): Task | null {
     task.steps.forEach((step, index) => {
       step.by ??= task.origin.session
       step.added ??= task.created
+      step.human ??= false
       // Steps written before "changed" existed: their last status change is in the log.
       step.changed ??= task.log.findLast((entry) => entry.text.startsWith(`step ${index + 1} `))?.at ?? step.added
     })
@@ -215,7 +218,7 @@ export function create(id: string, title: string, steps: string[], options: NewT
 
 /** A new step, stamped with the agent adding it and when. */
 export function newStep(text: string): Step {
-  return { text: checkText(text, "step"), status: "todo", note: "", by: currentOrigin().session, added: now(), changed: now() }
+  return { text: checkText(text, "step"), status: "todo", note: "", by: currentOrigin().session, added: now(), changed: now(), human: false }
 }
 
 /** Applies a change to a task under its lock; the change returns the line it logs. */

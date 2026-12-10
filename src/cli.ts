@@ -31,8 +31,7 @@ Start and plan
 Progress
   tk step <id> <n> doing                   start step n
   tk step <id> <n> done ["<note>"]         finish step n, with what changed
-  tk step <id> <n> you "<what you need>"   step n needs the user now; the work waits on it
-  tk step <id> <n> you-later "<what>"      step n will need the user when it comes up
+  tk human <id> <n> "<what they do>"       step n is for humans: a person does it, not an agent
   tk step <id> <n> todo|blocked            reset or block one step
   tk note <id> "<text>"                    log progress without changing a step
   tk block <id> "<reason>"                 the whole task is stuck
@@ -68,7 +67,7 @@ Writing tasks
   Steps: under 50 chars, no files, commands or code. Notes: one short phrase.
   Order: tasks show in the order they were created; tk move fixes the flow.
   Finish line: steps run to delivery, e.g. "Checks pass locally",
-         "PR open, CI green", "Ready to merge" (you-later until it is actually waiting, then you).
+         "PR open, CI green", "Ready to merge" (a human step when the user merges).
   Agent names under 30 chars. Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
@@ -77,9 +76,9 @@ Example
   tk add gaia-signins "Renew tokens on a schedule"      # a subagent adding its part
   tk step gaia-signins 1 doing
   tk step gaia-signins 1 done "found 3 expired"
-  tk step gaia-signins 2 you "Approve the renewal schedule"`
+  tk human gaia-signins 2 "Approve the renewal schedule"`
 
-const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", you: "[?]", "you-later": "[~]", done: "[x]", blocked: "[!]" }
+const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", done: "[x]", blocked: "[!]" }
 
 function render(task: Task): string {
   const done = task.steps.filter((step) => step.status === "done").length
@@ -87,7 +86,7 @@ function render(task: Task): string {
   const lines = [`${task.id}  ${task.priority}  ${task.status}  ${done}/${task.steps.length}  ${task.title}${group}`]
   if (task.description) lines.push(`  ${task.description}`)
   task.steps.forEach((step, index) => {
-    lines.push(`  ${index + 1}. ${MARK[step.status]} ${step.text}${step.note ? `  (${step.note})` : ""}`)
+    lines.push(`  ${index + 1}. ${MARK[step.status]} ${step.text}${step.human ? " (for humans)" : ""}${step.note ? `  (${step.note})` : ""}`)
   })
   const last = task.log.at(-1)
   if (last) lines.push(`  last: ${last.text}  ${last.at}`)
@@ -194,6 +193,17 @@ function run(args: string[]): string | null {
           if (note) step.note = checkText(note, "note")
           if (status !== "done" && status !== "blocked") task.status = "active"
           return `step ${number} ${status}: ${step.text}${note ? ` (${note})` : ""}`
+        }),
+      )
+    }
+    case "human": {
+      const [number, note] = rest
+      return render(
+        update(need(id, "id"), (task) => {
+          const step = stepAt(task, number)
+          step.human = true
+          if (note) step.note = checkText(note, "note")
+          return `step ${number} is for humans: ${step.text}${note ? ` (${note})` : ""}`
         }),
       )
     }
