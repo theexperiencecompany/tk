@@ -138,6 +138,21 @@ export function nameAgent(id: string, name: string): string {
   return session
 }
 
+/** Longest title, step and note, so the viewer stays skimmable. */
+export const MAX = { title: 50, step: 50, note: 60 } as const
+
+/** Trims text and refuses what is empty or too long to read at a glance. */
+export function checkText(value: string | undefined, what: keyof typeof MAX): string {
+  const trimmed = value?.trim() ?? ""
+  if (!trimmed) throw new TkError(`missing ${what}`)
+  if (trimmed.length > MAX[what]) {
+    throw new TkError(
+      `${what} is ${trimmed.length} chars; keep it under ${MAX[what]}. Say the outcome in plain words, not files or commands: "${trimmed.slice(0, 40)}…"`,
+    )
+  }
+  return trimmed
+}
+
 export function checkPriority(value: string | undefined): Priority {
   if (!PRIORITIES.includes(value as Priority)) throw new TkError(`priority must be one of ${PRIORITIES.join(", ")} (p0 is most urgent)`)
   return value as Priority
@@ -150,14 +165,15 @@ export interface NewTask {
 
 export function create(id: string, title: string, steps: string[], options: NewTask): Task {
   checkId(id)
-  if (!title.trim()) throw new TkError("a task needs a title")
+  title = checkText(title, "title")
+  steps = steps.map((step) => checkText(step, "step"))
   return withLock(id, () => {
     if (readFile(id)) throw new TkError(`task "${id}" already exists. Use \`tk add\` to add steps.`)
     const at = now()
     const origin = currentOrigin()
     const task: Task = {
       id,
-      title: title.trim(),
+      title,
       status: "active",
       group: options.group,
       priority: options.priority,

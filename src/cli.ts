@@ -6,6 +6,7 @@ import {
   TkError,
   checkId,
   checkPriority,
+  checkText,
   create,
   get,
   nameAgent,
@@ -32,6 +33,10 @@ const USAGE = `tk tracks long tasks step by step. Every command names the task b
   tk ls                                    list every task
   tk rm <id>                               delete a task
   tk ui                                    open the live viewer
+
+Writing tasks: a title says the outcome in plain words (under 50 chars). Steps are
+3 to 6 milestones a person would recognise, not files, commands or code. Notes are
+one short phrase of what changed or was found.
 
 ids: lowercase letters, digits, "-", "_" or ".", e.g. gaia-hil-replies.
 Marking a step "doing" makes a blocked task active again.`
@@ -99,7 +104,7 @@ function run(args: string[]): string | null {
       )
     }
     case "rename": {
-      const title = need(rest[0], "title").trim()
+      const title = checkText(rest[0], "title")
       return render(
         update(need(id, "id"), (task) => {
           task.title = title
@@ -114,7 +119,7 @@ function run(args: string[]): string | null {
       if (rest.length === 0) throw new TkError("missing step text")
       return render(
         update(need(id, "id"), (task) => {
-          for (const text of rest) task.steps.push({ text, status: "todo", note: "" })
+          for (const text of rest) task.steps.push({ text: checkText(text, "step"), status: "todo", note: "" })
           return `added ${rest.length} step${rest.length === 1 ? "" : "s"}`
         }),
       )
@@ -128,26 +133,26 @@ function run(args: string[]): string | null {
         update(need(id, "id"), (task) => {
           const step = stepAt(task, number)
           step.status = status as StepStatus
-          if (note) step.note = note
+          if (note) step.note = checkText(note, "note")
           if (status === "doing" && task.status === "blocked") task.status = "active"
           return `step ${number} ${status}: ${step.text}${note ? ` (${note})` : ""}`
         }),
       )
     }
     case "note":
-      return render(update(need(id, "id"), () => need(rest[0], "note text")))
+      return render(update(need(id, "id"), () => checkText(rest[0], "note")))
     case "block":
       return render(
         update(need(id, "id"), (task) => {
           task.status = "blocked"
-          return `blocked: ${need(rest[0], "reason")}`
+          return `blocked: ${checkText(rest[0], "note")}`
         }),
       )
     case "done":
       return render(
         update(need(id, "id"), (task) => {
           task.status = "done"
-          return rest[0] ? `done: ${rest[0]}` : "done"
+          return rest[0] ? `done: ${checkText(rest[0], "note")}` : "done"
         }),
       )
     case "show":

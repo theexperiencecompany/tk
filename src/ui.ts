@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { Dialog, type Frame, Input, type Rect, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
+import type { Origin } from "./origin.ts"
 import { DIR, type Priority, type StepStatus, type Task, TkError, agentNames, list, nameAgent, update } from "./store.ts"
 
 const CONDUCTOR_DB = join(homedir(), "Library", "Application Support", "com.conductor.app", "conductor.db")
@@ -12,9 +13,10 @@ const REFRESH_MS = 5_000
 const STUCK_AFTER_MS = 20 * 60_000
 const FLASH_MS = 3_000
 const LOG_LINES = 10
-const PAD = 2
+const PAD = 3
 const LABEL_WIDTH = 10
 const LIST_MAX = 60
+const LIST_ALONE_MAX = 100
 const INDENT = 2
 
 const C = {
@@ -77,6 +79,7 @@ let names: Record<string, string> = {}
 let highlighted = ""
 let offset = 0
 let editing: Editing | null = null
+let detailOpen = true
 let flash = { text: "", error: false, until: 0 }
 
 function ago(iso: string): string {
@@ -110,6 +113,18 @@ function query<T>(path: string, sql: string, ids: string[]): T[] {
 }
 
 /** Each agent's tab title and state, from Conductor, or from OpenCode for its "ses_" ids. */
+/** The app an agent runs in, as a colored tag beside its name: Conductor first, then the harness. */
+function appBadge(origin: Origin): { label: string; bg: string } {
+  if (origin.host === "conductor") return { label: "Conductor", bg: "#8b5cf6" }
+  const harness: Record<string, { label: string; bg: string }> = {
+    opencode: { label: "OpenCode", bg: "#525252" },
+    "claude-code": { label: "Claude Code", bg: "#d97757" },
+    codex: { label: "Codex", bg: "#10a37f" },
+    cursor: { label: "Cursor", bg: "#3b82f6" },
+  }
+  return harness[origin.harness] ?? { label: "Shell", bg: "#404040" }
+}
+
 function readLive(sessions: string[]): Map<string, Live> {
   const opencode = sessions.filter((id) => id.startsWith(OPENCODE_PREFIX))
   const rows = [
@@ -132,8 +147,9 @@ function bucket(items: Task[], key: (task: Task) => string): [string, Task[]][] 
 
 function rows(): Row[] {
   return bucket(tasks, (task) => agentName(task.origin.session)).flatMap(([name, own], index): Row[] => [
-    ...(index > 0 ? [{ kind: "gap" } as const] : []),
+    ...(index > 0 ? [{ kind: "gap" } as const, { kind: "gap" } as const] : []),
     { kind: "agent", name, tasks: own },
+    { kind: "gap" },
     ...own
       .filter((task) => !task.group)
       .sort(byShown)
@@ -141,7 +157,8 @@ function rows(): Row[] {
     ...bucket(
       own.filter((task) => task.group),
       (task) => task.group,
-    ).flatMap(([group, grouped]): Row[] => [
+    ).flatMap(([group, grouped], at): Row[] => [
+      ...(at > 0 || own.some((task) => !task.group) ? [{ kind: "gap" } as const] : []),
       { kind: "group", name: group, tasks: grouped },
       ...grouped.sort(byShown).map((task): Row => ({ kind: "task", task, depth: 2 })),
     ]),
@@ -194,10 +211,14 @@ function drawList(frame: Frame, area: Rect): void {
     if (row.kind === "gap") return
     if (row.kind === "task") return drawTaskRow(frame, area, y, row.task, row.depth)
     const open = row.tasks.filter((task) => task.status !== "done").length
-    const x =
-      row.kind === "agent"
-        ? text(frame, area.x + PAD, y, row.name, fg(C.blue, { bold: true }), area)
-        : text(frame, area.x + PAD + INDENT, y, row.name, fg(C.text, { bold: true }), area)
+    let x = area.x + PAD
+    if (row.kind === "agent") {
+      const badge = appBadge(row.tasks[0].origin)
+      x = text(frame, x, y, ` ${badge.label} `, { fg: "#ffffff", bg: badge.bg, bold: true }) + 1
+      x = text(frame, x, y, truncate(row.name, area.x + area.columns - x - 6), fg(C.text, { bold: true }), area)
+    } else {
+      x = text(frame, x + INDENT, y, row.name, fg(C.muted, { bold: true }), area)
+    }
     text(frame, x + 2, y, `${open}`, fg(C.faint), area)
   })
 }
@@ -240,6 +261,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   y++
 
   heading("Steps")
+  y++
   for (const step of task.steps) {
     const { icon, style } = STEP[step.status]
     const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
@@ -254,6 +276,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   y++
 
   heading("Activity")
+  y++
   for (const entry of task.log.slice(-LOG_LINES).reverse()) {
     line((x) => {
       text(frame, x, y, `${ago(entry.at)} ago`, fg(C.faint))
@@ -281,6 +304,7 @@ function drawFooter(frame: Frame, area: Rect): void {
   }
   const hints: [string, string][] = [
     ["↑↓", "move"],
+    ["enter", detailOpen ? "hide details" : "show details"],
     ["r", "name agent"],
     ["e", "edit title"],
     ["q", "quit"],
@@ -359,11 +383,16 @@ export function view(frame: Frame): void {
     text(frame, PAD, body.y + 2, `Agents add them with tk start <id> "<title>" "<step>" ...`, fg(C.faint))
     return
   }
+  const task = tasks.find((candidate) => candidate.id === highlighted)
+  if (!detailOpen) {
+    drawList(frame, { ...body, columns: Math.min(LIST_ALONE_MAX, body.columns) })
+    drawEditor(frame, task)
+    return
+  }
   const listWidth = Math.min(LIST_MAX, Math.max(44, Math.floor(body.columns * 0.45)))
   const [left, rule, right] = split(body, "columns", [listWidth, 1, -1])
   drawList(frame, left)
   for (let y = rule.y; y < rule.y + rule.rows; y++) text(frame, rule.x, y, "│", fg(C.rule))
-  const task = tasks.find((candidate) => candidate.id === highlighted)
   if (task) drawDetail(frame, { ...right, x: right.x + PAD + 1, columns: right.columns - PAD * 2 - 1 }, task)
   drawEditor(frame, task)
 }
@@ -388,6 +417,7 @@ export function keys(key: { name: string; text?: string }, stop: () => void): bo
   else if (name === "up" || name === "k") move(-1)
   else if (name === "r") startEditing("agent")
   else if (name === "e") startEditing("title")
+  else if (name === "enter") detailOpen = !detailOpen
   else return false
   return true
 }
