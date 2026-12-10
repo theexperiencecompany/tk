@@ -129,7 +129,7 @@ export function nameAgent(id: string, name: string): string {
   if (!session) throw new TkError(`task "${id}" was started outside an agent chat, so it has no agent to name`)
   withLock(".agents", () => {
     const names = agentNames()
-    if (name.trim()) names[session] = name.trim()
+    if (name.trim()) names[session] = checkText(name, "agent")
     else delete names[session]
     const tmp = `${AGENTS}.${process.pid}.tmp`
     writeFileSync(tmp, `${JSON.stringify(names, null, 2)}\n`)
@@ -139,7 +139,14 @@ export function nameAgent(id: string, name: string): string {
 }
 
 /** Longest title, step and note, so the viewer stays skimmable. */
-export const MAX = { title: 50, step: 50, note: 60 } as const
+export const MAX = { title: 50, step: 50, note: 60, group: 20, agent: 30 } as const
+
+/** A group name: an id short enough to read as a heading. */
+export function checkGroup(value: string | undefined): string {
+  const group = checkId(value, "group")
+  if (group.length > MAX.group) throw new TkError(`group "${group}" is ${group.length} chars; keep it under ${MAX.group}, e.g. wave-1`)
+  return group
+}
 
 /** Trims text and refuses what is empty or too long to read at a glance. */
 export function checkText(value: string | undefined, what: keyof typeof MAX): string {

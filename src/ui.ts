@@ -2,9 +2,10 @@ import { existsSync, watch } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { Dialog, type Frame, Input, type Rect, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
+import { agentServer } from "tui/agent"
+import { Dialog, type Frame, Input, type Mouse, type Rect, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
 import type { Origin } from "./origin.ts"
-import { DIR, type Priority, type StepStatus, type Task, TkError, agentNames, checkId, checkText, list, nameAgent, update } from "./store.ts"
+import { DIR, type Priority, type StepStatus, type Task, TkError, agentNames, checkGroup, checkText, list, nameAgent, update } from "./store.ts"
 
 const CONDUCTOR_DB = join(homedir(), "Library", "Application Support", "com.conductor.app", "conductor.db")
 const OPENCODE_DB = join(homedir(), ".local", "share", "opencode", "opencode.db")
@@ -16,6 +17,8 @@ const PAD = 3
 const LABEL_WIDTH = 10
 const LIST_MAX = 60
 const LIST_ALONE_MAX = 100
+const LIST_MIN = 30
+const DETAIL_MIN = 30
 const INDENT = 2
 const STEP_INDENT = 5
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -90,6 +93,12 @@ let offset = 0
 let editing: Editing | null = null
 let detailOpen = true
 const collapsed = new Set<string>()
+/** The list's width once someone drags the divider; null keeps the automatic width. */
+let listWidth: number | null = null
+let dragging = false
+/** Where the last frame drew the divider and each selectable line, for the mouse. */
+let dividerX = -1
+let lineKeys = new Map<number, string>()
 let flash = { text: "", error: false, until: 0 }
 
 const agentKey = (agent: string) => `agent:${agent}`
@@ -211,6 +220,11 @@ function reload(): void {
   if (!keys.includes(highlighted)) highlighted = keys.find((key) => key.startsWith("task:")) ?? keys[0] ?? ""
 }
 
+/** A label on a colored background, like a tag: returns where it ends. */
+function pill(frame: Frame, x: number, y: number, label: string, bg: string): number {
+  return text(frame, x, y, ` ${label} `, { fg: "#111111", bg, bold: true })
+}
+
 /** A thin progress line: filled in `color`, the rest a faint track. */
 function drawProgress(frame: Frame, x: number, y: number, width: number, value: number, color: string, bg?: string): number {
   const filled = Math.round(Math.max(0, Math.min(1, value)) * width)
@@ -262,8 +276,11 @@ function drawList(frame: Frame, area: Rect): void {
   const at = all.findIndex((row) => row.kind !== "gap" && row.key === highlighted)
   if (at - 1 < offset) offset = Math.max(0, at - 2)
   if (at >= offset + area.rows) offset = at + 1 - area.rows
+  lineKeys = new Map()
   all.slice(offset, offset + area.rows).forEach((row, index) => {
-    if (row.kind !== "gap") drawRow(frame, area, area.y + index, row)
+    if (row.kind === "gap") return
+    lineKeys.set(area.y + index, row.key)
+    drawRow(frame, area, area.y + index, row)
   })
 }
 
@@ -301,35 +318,43 @@ function detailWriter(frame: Frame, area: Rect) {
 function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
   const out = detailWriter(frame, area)
   const state = shown(task)
+  const done = task.steps.filter((step) => step.status === "done").length
   out.title(task.title)
   out.space()
-  out.field("Status", `${iconOf(frame, state)} ${SHOWN[state].label}`, fg(SHOWN[state].color, { bold: true }))
-  out.field("Agent", agentName(task.origin.session), fg(C.blue, { bold: true }))
-  if (task.group) out.field("Group", task.group, fg(C.text))
-  out.field("Priority", PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
-  out.progress("Progress", task.steps.filter((step) => step.status === "done").length, task.steps.length, SHOWN[state].color)
-  out.field("Added", `${ago(task.created)} ago`)
-  out.field("Updated", `${ago(task.updated)} ago`)
-  out.field("Id", task.id, fg(C.faint))
-  out.space()
-  out.heading("Steps")
+  out.line((x) => {
+    const y = out.y()
+    let at = pill(frame, x, y, `${iconOf(frame, state)} ${SHOWN[state].label}`, SHOWN[state].color) + 2
+    const { tag, color } = PRIORITY[task.priority]
+    if (tag) at = text(frame, at, y, tag, fg(color, { bold: true })) + 2
+    if (task.group) text(frame, at, y, `# ${task.group}`, fg(C.muted), area)
+  })
+  out.line((x) => {
+    const y = out.y()
+    let at = drawProgress(frame, x, y, 16, task.steps.length ? done / task.steps.length : 0, SHOWN[state].color)
+    at = text(frame, at + 1, y, `${done}/${task.steps.length}`, fg(SHOWN[state].color)) + 3
+    text(frame, at, y, `added ${ago(task.created)} · updated ${ago(task.updated)}`, fg(C.faint), area)
+  })
   out.space()
   task.steps.forEach((step, number) => {
     const { icon, style } = STEP[step.status]
     const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
-    wrap(step.text, area.columns - STEP_INDENT).forEach((part, index) =>
+    const needsYou = step.status === "you"
+    const label = " needs you "
+    const width = area.columns - STEP_INDENT - (needsYou ? label.length + 2 : 0)
+    wrap(step.text, width).forEach((part, index) =>
       out.line((x) => {
         const y = out.y()
         if (index === 0) {
           text(frame, x, y, `${number + 1}`.padStart(2), fg(C.faint))
           text(frame, x + 3, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
+          if (needsYou) pill(frame, x + area.columns - label.length, y, label.trim(), C.pink)
         }
         text(frame, x + STEP_INDENT, y, part, textStyle, area)
       }),
     )
     if (!step.note) return
-    const note = step.status === "you" ? `needs you: ${step.note}` : `↳ ${step.note}`
-    const noteStyle = step.status === "you" ? fg(C.pink) : fg(C.faint)
+    const noteStyle = needsYou ? fg(C.pink) : fg(C.faint)
+    const note = needsYou ? step.note : `↳ ${step.note}`
     wrap(note, area.columns - STEP_INDENT).forEach((part) => out.line((x) => text(frame, x + STEP_INDENT, out.y(), part, noteStyle, area)))
   })
 }
@@ -337,23 +362,27 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
 /** An agent's or a group's summary: how its tasks stand, and the tasks themselves. */
 function drawGroupDetail(frame: Frame, area: Rect, row: Exclude<Selectable, { kind: "task" }>): void {
   const out = detailWriter(frame, area)
+  const done = row.tasks.filter((task) => task.status === "done").length
   out.title(row.name)
   out.space()
-  if (row.kind === "agent") out.field("App", appBadge(row.tasks[0].origin).label, fg(C.text))
-  else out.field("Agent", row.agent, fg(C.blue, { bold: true }))
-  out.progress("Done", row.tasks.filter((task) => task.status === "done").length, row.tasks.length, C.green)
-  for (const state of Object.keys(SHOWN_ORDER) as Shown[]) {
-    const count = row.tasks.filter((task) => shown(task) === state).length
-    if (count) out.field(SHOWN[state].label, `${count}`, fg(SHOWN[state].color))
-  }
-  out.space()
-  out.heading("Tasks")
+  out.line((x) => {
+    const y = out.y()
+    let at = row.kind === "agent" ? pill(frame, x, y, appBadge(row.tasks[0].origin).label, appBadge(row.tasks[0].origin).bg) + 2 : x
+    for (const state of Object.keys(SHOWN_ORDER) as Shown[]) {
+      const count = row.tasks.filter((task) => shown(task) === state).length
+      if (count) at = text(frame, at, y, `${SHOWN[state].icon} ${count}`, fg(SHOWN[state].color)) + 3
+    }
+  })
+  out.line((x) => {
+    const at = drawProgress(frame, x, out.y(), 16, row.tasks.length ? done / row.tasks.length : 0, C.green)
+    text(frame, at + 1, out.y(), `${done}/${row.tasks.length} done`, fg(C.green))
+  })
   out.space()
   for (const task of [...row.tasks].sort(inOrder)) {
     const state = shown(task)
     out.line((x) => {
-      text(frame, x + 3, out.y(), iconOf(frame, state), fg(SHOWN[state].color))
-      text(frame, x + STEP_INDENT, out.y(), task.title, fg(state === "done" ? C.faint : C.text), area)
+      text(frame, x, out.y(), iconOf(frame, state), fg(SHOWN[state].color))
+      text(frame, x + 2, out.y(), task.title, fg(state === "done" ? C.faint : C.text), area)
     })
   }
 }
@@ -449,7 +478,7 @@ function rename(row: Selectable, value: string): string {
     collapsed.delete(row.key)
     return value.trim() ? `Agent renamed to ${value.trim()}` : "Agent name cleared"
   }
-  const group = checkId(value.trim(), "group")
+  const group = checkGroup(value.trim())
   for (const task of row.tasks) {
     update(task.id, (stored) => {
       stored.group = group
@@ -482,12 +511,16 @@ export function view(frame: Frame): void {
     return
   }
   if (!detailOpen) {
+    dividerX = -1
     drawList(frame, { ...body, columns: Math.min(LIST_ALONE_MAX, body.columns) })
   } else {
-    const listWidth = Math.min(LIST_MAX, Math.max(44, Math.floor(body.columns * 0.45)))
-    const [left, rule, right] = split(body, "columns", [listWidth, 1, -1])
+    const auto = Math.min(LIST_MAX, Math.max(44, Math.floor(body.columns * 0.45)))
+    const width = Math.min(body.columns - DETAIL_MIN, Math.max(LIST_MIN, listWidth ?? auto))
+    const [left, rule, right] = split(body, "columns", [width, 1, -1])
+    dividerX = rule.x
     drawList(frame, left)
-    for (let y = rule.y; y < rule.y + rule.rows; y++) text(frame, rule.x, y, "│", fg(C.rule))
+    const ruleStyle = fg(dragging ? C.blue : C.rule)
+    for (let y = rule.y; y < rule.y + rule.rows; y++) text(frame, rule.x, y, "│", ruleStyle)
     const area = { ...right, x: right.x + PAD + 1, columns: right.columns - PAD * 2 - 1 }
     if (row?.kind === "task") drawTaskDetail(frame, area, row.task)
     else if (row) drawGroupDetail(frame, area, row)
@@ -518,8 +551,25 @@ function startRename(): void {
   editing = { row, value }
 }
 
-export function keys(key: { name: string; text?: string }, stop: () => void): boolean {
+/** Drag the divider to resize, click a line to select it (a second click folds a heading), wheel to move. */
+function mouse(event: Mouse): boolean {
+  if (event.action === "scroll-down") move(1)
+  else if (event.action === "scroll-up") move(-1)
+  else if (event.action === "press" && Math.abs(event.x - dividerX) <= 1) dragging = true
+  else if (event.action === "drag" && dragging) listWidth = event.x
+  else if (event.action === "release") dragging = false
+  else if (event.action === "press") {
+    const key = lineKeys.get(event.y)
+    if (!key) return false
+    if (key === highlighted) enter()
+    else highlighted = key
+  } else return false
+  return true
+}
+
+export function keys(key: { name: string; text?: string; mouse?: Mouse }, stop: () => void): boolean {
   if (editing) return false
+  if (key.name === "mouse" && key.mouse) return mouse(key.mouse)
   const name = key.name === "char" ? key.text : key.name
   if (name === "q") stop()
   else if (name === "down" || name === "j") move(1)
@@ -533,7 +583,13 @@ export function keys(key: { name: string; text?: string }, stop: () => void): bo
 
 export function startUi(): void {
   reload()
-  const app = runApp({ view, keys: (key) => keys(key, () => app.stop()) })
+  const app = runApp({
+    view,
+    mouse: true,
+    // `tk mcp` lets an agent read and drive this viewer while it runs.
+    agent: agentServer({ name: "tk", allow: () => true }),
+    keys: (key) => keys(key, () => app.stop()),
+  })
   const refresh = () => {
     reload()
     app.redraw()

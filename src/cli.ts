@@ -4,6 +4,7 @@ import {
   type StepStatus,
   type Task,
   TkError,
+  checkGroup,
   checkId,
   checkPriority,
   checkText,
@@ -42,13 +43,15 @@ Change
 Look
   tk show <id>                             one task
   tk ls                                    every task
-  tk ui                                    the live viewer
+  tk ui                                    the live viewer (mouse: drag the divider, click, scroll)
+  tk mcp                                   MCP server that lets an agent drive a running viewer
   tk rm <id>                               delete a task
 
 Writing tasks
   Title: the outcome in plain words, under 50 chars.
   Steps: 3 to 6 milestones in order, under 50 chars, no files, commands or code.
   Notes: one short phrase. Create tasks in the order they should be done.
+  Groups: lowercase, under 20 chars, e.g. wave-1. Agent names: under 30 chars.
   Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
@@ -83,7 +86,7 @@ function flags(args: string[]): { positional: string[]; group: string; priority:
   let priority = DEFAULT_PRIORITY as string
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    if (arg === "--group" || arg === "-g") group = checkId(args[++index], "group")
+    if (arg === "--group" || arg === "-g") group = checkGroup(args[++index])
     else if (arg === "--priority" || arg === "-p") priority = checkPriority(args[++index])
     else positional.push(arg)
   }
@@ -102,7 +105,7 @@ function run(args: string[]): string | null {
         }),
       )
     case "group": {
-      const group = checkId(rest[0], "group")
+      const group = checkGroup(rest[0])
       return render(
         update(need(id, "id"), (task) => {
           task.group = group
@@ -181,6 +184,7 @@ function run(args: string[]): string | null {
       remove(need(id, "id"))
       return `removed ${id}`
     case "ui":
+    case "mcp":
       return null
     case undefined:
     case "help":
