@@ -140,6 +140,11 @@ export function agentNames(): Record<string, string> {
 export function nameAgent(id: string, name: string): string {
   const session = get(id).origin.session
   if (!session) throw new TkError(`task "${id}" was started outside an agent chat, so it has no agent to name`)
+  return nameSession(session, name)
+}
+
+/** Names the agent behind a chat session; an empty name goes back to the chat's own title. */
+export function nameSession(session: string, name: string): string {
   withLock(".agents", () => {
     const names = agentNames()
     if (name.trim()) names[session] = checkText(name, "agent")

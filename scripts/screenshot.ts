@@ -19,13 +19,13 @@ as("agent-a", () => {
   store.create("signins", "Stop app sign-outs", ["Find why it signed out", "Renew before expiry", "Tell the user once"], {
     ...normal,
     priority: "p1",
-    group: "Quieter messages",
+    group: "Messages & briefings",
     description: "You asked why PostHog signed out. Apps should renew before they expire and say so once if one fails.",
   })
   store.create("one-message", "One message instead of nine", ["Collect questions", "Send them together"], {
     ...normal,
     priority: "p1",
-    group: "Quieter messages",
+    group: "Messages & briefings",
   })
   store.create("action-page", "Act on email from a message", ["Prototype the page", "Pick a design", "Build it"], {
     ...normal,
@@ -34,7 +34,7 @@ as("agent-a", () => {
   store.nameAgent("signins", "Notifications cleanup")
 })
 as("agent-b", () => {
-  store.create("tracker", "Task tracker for agents", ["Store and commands", "Viewer", "Polish"], normal)
+  store.create("tracker", "Task tracker for agents", ["Store and commands", "Viewer", "Polish"], { ...normal, group: "Agent tools" })
   store.nameAgent("tracker", "Agent tools")
 })
 store.update("signins", (task) => {

@@ -65,6 +65,8 @@ Writing tasks
          Shown in the details panel.
   Steps: under 50 chars, no files, commands or code. Notes: one short phrase.
   Order: tasks show in the order they were created; tk move fixes the flow.
+  Finish line: steps run to delivery, e.g. "Checks pass locally",
+         "PR open, CI green", "Ready to merge" (a you step when the user merges).
   Agent names under 30 chars. Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
