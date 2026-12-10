@@ -20,7 +20,7 @@ const LIST_ALONE_MAX = 100
 const LIST_MIN = 30
 const DETAIL_MIN = 30
 const INDENT = 2
-const STEP_INDENT = 5
+const STEP_INDENT = 2
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 const SPINNER_MS = 80
 
@@ -28,7 +28,6 @@ const C = {
   text: "#ededed",
   muted: "#a1a1a1",
   faint: "#6e6e6e",
-  dim: "#3f3f3f",
   rule: "#2e2e2e",
   raised: "#262f3d",
   blue: "#52a8ff",
@@ -78,7 +77,7 @@ type Row =
   | { kind: "gap" }
   | { kind: "agent"; key: string; name: string; tasks: Task[] }
   | { kind: "group"; key: string; name: string; agent: string; tasks: Task[] }
-  | { kind: "task"; key: string; task: Task; depth: number; number: number }
+  | { kind: "task"; key: string; task: Task; depth: number }
 type Selectable = Exclude<Row, { kind: "gap" }>
 
 interface Editing {
@@ -169,7 +168,7 @@ function readLive(sessions: string[]): Map<string, Live> {
 
 const rank = (group: Task[]) => Math.min(...group.map((task) => SHOWN_ORDER[shown(task)]))
 /** Tasks in the order they were created, which is the order they are meant to be done. */
-const inOrder = (a: Task, b: Task) => a.created.localeCompare(b.created)
+const inOrder = (a: Task, b: Task) => a.order - b.order
 
 function bucket(items: Task[], key: (task: Task) => string): [string, Task[]][] {
   const buckets = new Map<string, Task[]>()
@@ -186,12 +185,18 @@ const byCreation = ([, ta]: [string, Task[]], [, tb]: [string, Task[]]) => first
 function taskRows(own: Task[], depth: number): Row[] {
   return own.sort(inOrder).flatMap((task, index): Row[] => [
     ...(index > 0 && depth > 0 && !task.parent ? [{ kind: "gap" } as const] : []),
-    { kind: "task", key: taskKey(task.id), task, depth, number: index + 1 },
+    { kind: "task", key: taskKey(task.id), task, depth },
     ...taskRows(
       tasks.filter((child) => child.parent === task.id),
       depth + 1,
     ),
   ])
+}
+
+/** These tasks and all the work nested under them. */
+function family(top: Task[]): Task[] {
+  const children = tasks.filter((task) => top.some((parent) => parent.id === task.parent))
+  return children.length ? [...top, ...family(children)] : top
 }
 
 /** Tasks no other listed task owns: what the user asked for. */
@@ -259,15 +264,18 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
     const { task } = row
     const state = shown(task)
     const { tag, color } = PRIORITY[task.priority]
-    const tagX = tag ? right - tag.length : right
+    // Work under a task shows when it was added, at the right edge.
+    const age = task.parent ? ago(task.created) : ""
+    const ageX = right - age.length
+    const tagX = tag ? ageX - (age ? 2 : 0) - tag.length : ageX
     const x = area.x + PAD + INDENT * row.depth
-    text(frame, x, y, `${row.number}`.padStart(2), { fg: C.dim, bg })
-    text(frame, x + 3, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
-    text(frame, x + 5, y, truncate(task.title, tagX - x - 7), { fg: state === "done" ? C.faint : C.text, bg, bold: row.key === highlighted })
+    text(frame, x, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
+    text(frame, x + 2, y, truncate(task.title, tagX - x - 4), { fg: state === "done" ? C.faint : C.text, bg, bold: row.key === highlighted })
     if (tag) text(frame, tagX, y, tag, { fg: color, bg, bold: task.priority === "p0" })
+    if (age) text(frame, ageX, y, age, { fg: C.faint, bg })
     return
   }
-  const open = row.tasks.filter((task) => task.status !== "done").length
+  const open = family(row.tasks).filter((task) => task.status !== "done").length
   const chevron = collapsed.has(row.key) ? "▸" : "▾"
   let x = area.x + PAD + (row.kind === "group" ? INDENT : 0)
   x = text(frame, x, y, `${chevron} `, { fg: C.faint, bg })
@@ -278,7 +286,7 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
   } else {
     x = text(frame, x, y, truncate(row.name, right - x - 10), { fg: C.muted, bg, bold: true })
   }
-  const needs = row.tasks.filter((task) => shown(task) === "you").length
+  const needs = family(row.tasks).filter((task) => shown(task) === "you").length
   x = text(frame, x + 2, y, `${open}`, { fg: C.faint, bg })
   if (needs && collapsed.has(row.key)) text(frame, x + 2, y, `◆ ${needs}`, { fg: C.pink, bg })
 }
@@ -354,7 +362,7 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
     text(frame, at, y, `added ${ago(task.created)} · updated ${ago(task.updated)}`, fg(C.faint), area)
   })
   out.space()
-  task.steps.forEach((step, number) => {
+  task.steps.forEach((step) => {
     const { icon, style } = STEP[step.status]
     const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
     const needsYou = step.status === "you"
@@ -364,8 +372,7 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
       out.line((x) => {
         const y = out.y()
         if (index === 0) {
-          text(frame, x, y, `${number + 1}`.padStart(2), fg(C.dim))
-          text(frame, x + 3, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
+          text(frame, x, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
           if (needsYou) pill(frame, x + area.columns - label.length, y, label.trim(), C.pink)
         }
         text(frame, x + STEP_INDENT, y, part, textStyle, area)

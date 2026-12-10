@@ -9,6 +9,7 @@ import {
   checkText,
   create,
   get,
+  move,
   nameAgent,
   list,
   remove,
@@ -39,6 +40,7 @@ Change
   tk rename <id> "<title>"                 new title
   tk describe <id> "<text>"                new description
   tk under <id> <task-id>                  put it beneath another task ("" undoes it)
+  tk move <id> <n>                         put it nth among its siblings, to show the flow
   tk group <id> "<group>"                  move to another group ("" takes it out)
   tk priority <id> <p0|p1|p2|p3>           new priority
   tk agent <id> "<name>"                   name the agent behind a task ("" clears it)
@@ -64,7 +66,7 @@ Writing tasks
   Description: what the user asked for and why, in their words, under 160 chars.
          Shown in the details panel.
   Steps: under 50 chars, no files, commands or code. Notes: one short phrase.
-  Create tasks in the order they should be done; the viewer numbers them that way.
+  Order: tasks show in the order they were created; tk move fixes the flow.
   Agent names under 30 chars. Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
@@ -154,6 +156,11 @@ function run(args: string[]): string | null {
         }),
       )
     }
+    case "move": {
+      const position = Number(rest[0])
+      if (!Number.isInteger(position) || position < 1) throw new TkError("position must be a whole number from 1 (first)")
+      return render(move(need(id, "id"), position))
+    }
     case "describe": {
       const description = checkText(rest[0], "description")
       return render(
@@ -180,6 +187,7 @@ function run(args: string[]): string | null {
       return render(
         update(need(id, "id"), (task) => {
           for (const text of rest) task.steps.push({ text: checkText(text, "step"), status: "todo", note: "" })
+          task.status = "active"
           return `added ${rest.length} step${rest.length === 1 ? "" : "s"}`
         }),
       )
@@ -194,7 +202,7 @@ function run(args: string[]): string | null {
           const step = stepAt(task, number)
           step.status = status as StepStatus
           if (note) step.note = checkText(note, "note")
-          if (status === "doing" && task.status === "blocked") task.status = "active"
+          if (status !== "done" && status !== "blocked") task.status = "active"
           return `step ${number} ${status}: ${step.text}${note ? ` (${note})` : ""}`
         }),
       )

@@ -32,6 +32,8 @@ export interface Task {
   description: string
   /** The task this one is part of, for an agent's own work under what the user asked for. */
   parent: string
+  /** Where it sits among its siblings; agents set it with `tk move` to show the flow. */
+  order: number
   origin: Origin
   created: string
   updated: string
@@ -62,6 +64,7 @@ function readFile(id: string): Task | null {
     task.priority ??= DEFAULT_PRIORITY
     task.description ??= ""
     task.parent ??= ""
+    task.order ??= Date.parse(task.created)
     return task
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
@@ -187,6 +190,7 @@ export function create(id: string, title: string, steps: string[], options: NewT
       priority: options.priority,
       description: options.description,
       parent: options.parent,
+      order: Date.now(),
       origin,
       created: at,
       updated: at,
@@ -214,6 +218,30 @@ export function update(id: string, change: (task: Task) => string): Task {
 export function remove(id: string): void {
   get(id)
   rmSync(pathOf(id))
+}
+
+/** Tasks shown side by side with this one: under the same parent, or in the same group of the same agent. */
+export function siblings(task: Task): Task[] {
+  return list()
+    .filter((other) =>
+      task.parent ? other.parent === task.parent : !other.parent && other.group === task.group && other.origin.session === task.origin.session,
+    )
+    .sort((a, b) => a.order - b.order)
+}
+
+/** Puts a task at a position among its siblings, from 1, and renumbers the rest to match. */
+export function move(id: string, position: number): Task {
+  const task = get(id)
+  const rest = siblings(task).filter((other) => other.id !== id)
+  const at = Math.min(rest.length, Math.max(0, position - 1))
+  const ordered = [...rest.slice(0, at), task, ...rest.slice(at)]
+  ordered.forEach((other, index) => {
+    if (other.order !== index) update(other.id, (stored) => {
+      stored.order = index
+      return other.id === id ? `moved to position ${index + 1}` : "reordered"
+    })
+  })
+  return get(id)
 }
 
 export function stepAt(task: Task, number: string | undefined): Step {
