@@ -14,6 +14,7 @@ const FLASH_MS = 3_000
 const LOG_LINES = 10
 const PAD = 2
 const LABEL_WIDTH = 10
+const LIST_MAX = 60
 
 const C = {
   text: "#ededed",
@@ -227,6 +228,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   y++
   const state = shown(task)
   field("Status", `${SHOWN[state].icon} ${state}`, fg(SHOWN[state].color, { bold: true }))
+  field("Agent", agentName(task.origin.session), fg(C.blue, { bold: true }))
   field("Priority", PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
   field("Added", `${ago(task.created)} ago`)
   field("Updated", `${ago(task.updated)} ago`)
@@ -354,7 +356,7 @@ export function view(frame: Frame): void {
     text(frame, PAD, body.y + 2, `Agents add them with tk start <id> "<title>" "<step>" ...`, fg(C.faint))
     return
   }
-  const listWidth = Math.min(80, Math.max(48, Math.floor(body.columns * 0.52)))
+  const listWidth = Math.min(LIST_MAX, Math.max(44, Math.floor(body.columns * 0.45)))
   const [left, rule, right] = split(body, "columns", [listWidth, 1, -1])
   drawList(frame, left)
   for (let y = rule.y; y < rule.y + rule.rows; y++) text(frame, rule.x, y, "│", fg(C.rule))
