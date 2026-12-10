@@ -9,7 +9,7 @@ Agents log long work step by step with a small CLI. You keep `tk ui` open on a s
 ## How work is shaped
 
 - **Task**: one thing you asked for, in your words. Agents never invent tasks of their own.
-- **Steps**: the milestones that deliver it, in order. Any agent or subagent adds its part as steps (`tk add`), and each step shows who added it and when. A step a person does, not an agent (an approval, a login, a pick, a merge), is marked for humans (`tk human`, ◆ pink). It says who does it, not how urgent it is. Steps run to the finish line, not to "code written": checks, PR and CI, then "Ready to merge" (a human step), once per PR. A PR that ships several asks gets its own task for that.
+- **Steps**: the milestones that deliver it, in order. Any agent or subagent adds its part as steps (`tk add`), and each step shows who added it and when. A step a person does, not an agent (an approval, a login, a pick, a merge), is marked for humans (`tk human`, ◆ pink). It says who does it, not how urgent it is. Steps run to the outcome you get, not to "code written". Code work adds its PR steps once per PR: checks, PR open, CI green, then a human step to merge it. A PR that ships several asks gets its own "Ship" task.
 - **Group**: a theme several asks share, in plain words ("Quieter messages").
 
 tk refuses text that is too long to skim: titles and steps under 50 characters, descriptions under 160.

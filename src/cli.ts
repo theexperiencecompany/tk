@@ -67,9 +67,10 @@ Writing tasks
          Shown in the details panel.
   Steps: under 50 chars, no files, commands or code. Notes: one short phrase.
   Order: tasks show in the order they were created; tk move fixes the flow.
-  Finish line: once per PR, "Checks pass locally", "PR open, CI green",
-         "Ready to merge" (a human step). A PR shipping several asks gets its
-         own task holding these; the asks end with "Ships with <its id>".
+  Finish line: the outcome the user gets. Code work adds, once per PR:
+         "Checks pass locally", "PR open", "CI green, threads resolved", then a
+         human step "Merge PR #<n>". A PR shipping several asks gets its own
+         "Ship <what>" task; those asks end with "Ships with <its id>".
   Agent names under 30 chars. Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
