@@ -14,6 +14,9 @@ export interface Step {
   text: string
   status: StepStatus
   note: string
+  /** The agent session that added it, so a subagent's steps show whose they are. */
+  by: string
+  added: string
 }
 
 export interface LogEntry {
@@ -30,8 +33,6 @@ export interface Task {
   priority: Priority
   /** One sentence on what changes and why, shown under the title. */
   description: string
-  /** The task this one is part of, for an agent's own work under what the user asked for. */
-  parent: string
   /** Where it sits among its siblings; agents set it with `tk move` to show the flow. */
   order: number
   origin: Origin
@@ -63,7 +64,10 @@ function readFile(id: string): Task | null {
     task.group ??= ""
     task.priority ??= DEFAULT_PRIORITY
     task.description ??= ""
-    task.parent ??= ""
+    for (const step of task.steps) {
+      step.by ??= task.origin.session
+      step.added ??= task.created
+    }
     task.order ??= Date.parse(task.created)
     return task
   } catch (error) {
@@ -171,7 +175,6 @@ export interface NewTask {
   group: string
   priority: Priority
   description: string
-  parent: string
 }
 
 export function create(id: string, title: string, steps: string[], options: NewTask): Task {
@@ -189,17 +192,21 @@ export function create(id: string, title: string, steps: string[], options: NewT
       group: options.group,
       priority: options.priority,
       description: options.description,
-      parent: options.parent,
       order: Date.now(),
       origin,
       created: at,
       updated: at,
-      steps: steps.map((text) => ({ text, status: "todo", note: "" })),
+      steps: steps.map((text) => newStep(text)),
       log: [{ at, text: "started", by: origin.session }],
     }
     write(task)
     return task
   })
+}
+
+/** A new step, stamped with the agent adding it and when. */
+export function newStep(text: string): Step {
+  return { text: checkText(text, "step"), status: "todo", note: "", by: currentOrigin().session, added: now() }
 }
 
 /** Applies a change to a task under its lock; the change returns the line it logs. */
@@ -220,12 +227,10 @@ export function remove(id: string): void {
   rmSync(pathOf(id))
 }
 
-/** Tasks shown side by side with this one: under the same parent, or in the same group of the same agent. */
+/** Tasks shown side by side with this one: the same agent's tasks in the same group. */
 export function siblings(task: Task): Task[] {
   return list()
-    .filter((other) =>
-      task.parent ? other.parent === task.parent : !other.parent && other.group === task.group && other.origin.session === task.origin.session,
-    )
+    .filter((other) => other.group === task.group && other.origin.session === task.origin.session)
     .sort((a, b) => a.order - b.order)
 }
 

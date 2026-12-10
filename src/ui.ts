@@ -181,28 +181,12 @@ const byAttention = ([a, ta]: [string, Task[]], [b, tb]: [string, Task[]]) => ra
 const firstCreated = (group: Task[]) => group.map((task) => task.created).sort()[0]
 const byCreation = ([, ta]: [string, Task[]], [, tb]: [string, Task[]]) => firstCreated(ta).localeCompare(firstCreated(tb))
 
-/** Tasks in order, each followed by the work agents took on under it, one level deeper. */
 function taskRows(own: Task[], depth: number): Row[] {
-  return own.sort(inOrder).flatMap((task, index): Row[] => [
-    { kind: "task", key: taskKey(task.id), task, depth },
-    ...taskRows(
-      tasks.filter((child) => child.parent === task.id),
-      depth + 1,
-    ),
-  ])
+  return own.sort(inOrder).map((task): Row => ({ kind: "task", key: taskKey(task.id), task, depth }))
 }
-
-/** These tasks and all the work nested under them. */
-function family(top: Task[]): Task[] {
-  const children = tasks.filter((task) => top.some((parent) => parent.id === task.parent))
-  return children.length ? [...top, ...family(children)] : top
-}
-
-/** Tasks no other listed task owns: what the user asked for. */
-const topLevel = (items: Task[]) => items.filter((task) => !tasks.some((other) => other.id === task.parent))
 
 function rows(): Row[] {
-  return bucket(topLevel(tasks), (task) => agentName(task.origin.session))
+  return bucket(tasks, (task) => agentName(task.origin.session))
     .sort(byAttention)
     .flatMap(([agent, own], index): Row[] => {
       const header: Row[] = [...(index > 0 ? [{ kind: "gap" } as const] : []), { kind: "agent", key: agentKey(agent), name: agent, tasks: own }]
@@ -264,19 +248,14 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
     const { task } = row
     const state = shown(task)
     const { tag, color } = PRIORITY[task.priority]
-    // Work under a task shows when it was added, at the right edge.
-    const age = task.parent ? ago(task.created) : ""
-    const ageX = right - age.length
-    const tagX = tag ? ageX - (age ? 2 : 0) - tag.length : ageX
+    const tagX = tag ? right - tag.length : right
     const x = area.x + PAD + INDENT * row.depth
-    if (task.parent) text(frame, x - INDENT, y, "└", { fg: C.faint, bg })
     text(frame, x, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
     text(frame, x + 2, y, truncate(task.title, tagX - x - 4), { fg: state === "done" ? C.faint : C.text, bg, bold: row.key === highlighted })
     if (tag) text(frame, tagX, y, tag, { fg: color, bg, bold: task.priority === "p0" })
-    if (age) text(frame, ageX, y, age, { fg: C.faint, bg })
     return
   }
-  const open = family(row.tasks).filter((task) => task.status !== "done").length
+  const open = row.tasks.filter((task) => task.status !== "done").length
   const chevron = collapsed.has(row.key) ? "▸" : "▾"
   let x = area.x + PAD + (row.kind === "group" ? INDENT : 0)
   x = text(frame, x, y, `${chevron} `, { fg: C.faint, bg })
@@ -287,7 +266,7 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
   } else {
     x = text(frame, x, y, truncate(row.name, right - x - 10), { fg: C.muted, bg, bold: true })
   }
-  const needs = family(row.tasks).filter((task) => shown(task) === "you").length
+  const needs = row.tasks.filter((task) => shown(task) === "you").length
   x = text(frame, x + 2, y, `${open}`, { fg: C.faint, bg })
   if (needs && collapsed.has(row.key)) text(frame, x + 2, y, `◆ ${needs}`, { fg: C.pink, bg })
 }
@@ -342,8 +321,6 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
   const state = shown(task)
   const done = task.steps.filter((step) => step.status === "done").length
   out.title(task.title)
-  const parent = tasks.find((other) => other.id === task.parent)
-  if (parent) out.line((x) => text(frame, x, out.y(), `part of ${parent.title}`, fg(C.faint), area))
   if (task.description) {
     out.space()
     for (const part of wrap(task.description, area.columns)) out.line((x) => text(frame, x, out.y(), part, fg(C.muted), area))
@@ -367,14 +344,19 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
     const { icon, style } = STEP[step.status]
     const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
     const needsYou = step.status === "you"
-    const label = " needs you "
-    const width = area.columns - STEP_INDENT - (needsYou ? label.length + 2 : 0)
+    const label = needsYou ? " needs you " : ""
+    // Who added the step, when it isn't the task's own agent, and how long ago.
+    const meta = `${step.by && step.by !== task.origin.session ? `${agentName(step.by)} · ` : ""}${ago(step.added)}`
+    const side = meta.length + (label ? label.length + 2 : 0)
+    const width = area.columns - STEP_INDENT - side - 2
     wrap(step.text, width).forEach((part, index) =>
       out.line((x) => {
         const y = out.y()
         if (index === 0) {
           text(frame, x, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
-          if (needsYou) pill(frame, x + area.columns - label.length, y, label.trim(), C.pink)
+          const right = x + area.columns
+          if (label) pill(frame, right - label.length, y, label.trim(), C.pink)
+          text(frame, right - side, y, meta, fg(C.faint))
         }
         text(frame, x + STEP_INDENT, y, part, textStyle, area)
       }),
@@ -384,20 +366,6 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
     const note = needsYou ? step.note : `↳ ${step.note}`
     wrap(note, area.columns - STEP_INDENT).forEach((part) => out.line((x) => text(frame, x + STEP_INDENT, out.y(), part, noteStyle, area)))
   })
-  const under = tasks.filter((child) => child.parent === task.id).sort(inOrder)
-  if (under.length === 0) return
-  out.space()
-  out.heading("Work under this task")
-  for (const child of under) {
-    const childState = shown(child)
-    out.line((x) => {
-      const y = out.y()
-      text(frame, x, y, iconOf(frame, childState), fg(SHOWN[childState].color))
-      const end = text(frame, x + 2, y, child.title, fg(childState === "done" ? C.faint : C.text), area)
-      const by = child.origin.session === task.origin.session ? "" : `${agentName(child.origin.session)} · `
-      text(frame, end + 2, y, `${by}${ago(child.created)}`, fg(C.faint), area)
-    })
-  }
 }
 
 /** An agent's or a group's summary: how its tasks stand, and the tasks themselves. */

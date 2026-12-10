@@ -14,7 +14,7 @@ function as(session: string, run: () => void): void {
   run()
 }
 
-const normal = { priority: "p2", description: "", parent: "", group: "" } as const
+const normal = { priority: "p2", description: "", group: "" } as const
 as("agent-a", () => {
   store.create("signins", "Stop app sign-outs", ["Find why it signed out", "Renew before expiry", "Tell the user once"], {
     ...normal,
@@ -27,7 +27,6 @@ as("agent-a", () => {
     priority: "p1",
     group: "Quieter messages",
   })
-  store.create("renew-job", "Renew tokens on a schedule", ["Find expiring tokens", "Renew them"], { ...normal, parent: "signins" })
   store.create("action-page", "Act on email from a message", ["Prototype the page", "Pick a design", "Build it"], {
     ...normal,
     group: "Email",
@@ -44,9 +43,12 @@ store.update("signins", (task) => {
   task.steps[1].status = "doing"
   return "progress"
 })
-store.update("renew-job", (task) => {
-  task.steps[0].status = "doing"
-  return "progress"
+as("subagent-c", () => {
+  store.update("signins", (task) => {
+    task.steps.push(store.newStep("Renew tokens on a schedule"))
+    return "added a step"
+  })
+  store.nameAgent("signins", "Notifications cleanup")
 })
 store.update("action-page", (task) => {
   task.steps[0].status = "done"

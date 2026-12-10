@@ -8,10 +8,9 @@ Agents log long work step by step with a small CLI. You keep `tk ui` open on a s
 
 ## How work is shaped
 
-- **Task**: one thing you asked for, in your words. Agents never invent top-level tasks.
-- **Work under a task**: what an agent or subagent takes on to deliver it (`--under <task-id>`), shown beneath it.
+- **Task**: one thing you asked for, in your words. Agents never invent tasks of their own.
+- **Steps**: the milestones that deliver it, in order. Any agent or subagent adds its part as steps (`tk add`), and each step shows who added it and when. A step can need you (`you`), shown in pink.
 - **Group**: a theme several asks share, in plain words ("Quieter messages").
-- **Steps**: the 3 to 6 milestones inside a task, in order. A step can need you (`you`), and the viewer shows it in pink.
 
 tk refuses text that is too long to skim: titles and steps under 50 characters, descriptions under 160.
 

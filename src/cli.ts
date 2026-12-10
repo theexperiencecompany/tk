@@ -10,6 +10,7 @@ import {
   create,
   get,
   move,
+  newStep,
   nameAgent,
   list,
   remove,
@@ -23,7 +24,6 @@ Start and plan
   tk start <id> "<title>" ["<step>" ...]   create a task with its steps, in order
       -d, --description "<text>"           what the user asked for and why, in plain words
       -g, --group "<group>"                put it in a group, e.g. "Quieter messages"
-      -u, --under <task-id>                your own work under a task the user asked for
       -p, --priority <p0|p1|p2|p3>         p0 urgent, p1 high, p2 normal (default), p3 low
   tk add <id> "<step>" [...]               add steps to the end
 
@@ -39,7 +39,6 @@ Progress
 Change
   tk rename <id> "<title>"                 new title
   tk describe <id> "<text>"                new description
-  tk under <id> <task-id>                  put it beneath another task ("" undoes it)
   tk move <id> <n>                         put it nth among its siblings, to show the flow
   tk group <id> "<group>"                  move to another group ("" takes it out)
   tk priority <id> <p0|p1|p2|p3>           new priority
@@ -54,12 +53,11 @@ Look
 
 Groups, tasks and steps
   Task:  one thing the user asked for, in their terms. Long, complex asks are
-         one task each; the agent never invents top-level tasks.
-  Under: work an agent or subagent takes on to deliver a task: start it with
-         --under <task-id> and it shows beneath that task.
+         one task each; agents never invent tasks of their own.
+  Steps: the milestones that deliver it, in order. Any agent or subagent adds
+         its own work as steps (tk add); each step shows who added it and when.
   Group: a theme that several asks share, in plain words ("Quieter messages").
          Under 24 chars. A lone ask needs no group.
-  Steps: the 3 to 6 milestones inside a task, in order.
 
 Writing tasks
   Title: the outcome in plain words, under 50 chars.
@@ -72,7 +70,7 @@ Writing tasks
 Example
   tk start gaia-signins "Keep app sign-ins alive" "Spot expired sign-ins" "Renew them on time" \\
     -d "PostHog keeps signing out; renew connected apps before they expire" -g "Quieter messages" -p p1
-  tk start gaia-signins-refresh "Renew tokens on a schedule" "Find expiring tokens" "Renew them" -u gaia-signins
+  tk add gaia-signins "Renew tokens on a schedule"      # a subagent adding its part
   tk step gaia-signins 1 doing
   tk step gaia-signins 1 done "found 3 expired"
   tk step gaia-signins 2 you "Approve the renewal schedule"`
@@ -98,21 +96,19 @@ function need(value: string | undefined, what: string): string {
 }
 
 /** Takes `--group` and `--priority` (or -g / -p) out of the arguments, wherever they are. */
-function flags(args: string[]): { positional: string[]; group: string; priority: string; description: string; under: string } {
+function flags(args: string[]): { positional: string[]; group: string; priority: string; description: string } {
   const positional: string[] = []
   let group = ""
   let priority = DEFAULT_PRIORITY as string
   let description = ""
-  let under = ""
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === "--group" || arg === "-g") group = checkText(args[++index], "group")
     else if (arg === "--priority" || arg === "-p") priority = checkPriority(args[++index])
-    else if (arg === "--under" || arg === "-u") under = get(need(args[++index], "parent task")).id
     else if (arg === "--description" || arg === "-d") description = checkText(args[++index], "description")
     else positional.push(arg)
   }
-  return { positional, group, priority, description, under }
+  return { positional, group, priority, description }
 }
 
 function run(args: string[]): string | null {
@@ -125,7 +121,6 @@ function run(args: string[]): string | null {
           group: parsed.group,
           priority: checkPriority(parsed.priority),
           description: parsed.description,
-          parent: parsed.under,
         }),
       )
     case "group": {
@@ -143,16 +138,6 @@ function run(args: string[]): string | null {
         update(need(id, "id"), (task) => {
           task.priority = priority
           return `priority ${priority}`
-        }),
-      )
-    }
-    case "under": {
-      const parent = rest[0] === "" ? "" : get(need(rest[0], "parent task")).id
-      if (parent === id) throw new TkError("a task can't be under itself")
-      return render(
-        update(need(id, "id"), (task) => {
-          task.parent = parent
-          return parent ? `now under ${parent}` : "no longer under another task"
         }),
       )
     }
@@ -186,7 +171,7 @@ function run(args: string[]): string | null {
       if (rest.length === 0) throw new TkError("missing step text")
       return render(
         update(need(id, "id"), (task) => {
-          for (const text of rest) task.steps.push({ text: checkText(text, "step"), status: "todo", note: "" })
+          for (const text of rest) task.steps.push(newStep(text))
           task.status = "active"
           return `added ${rest.length} step${rest.length === 1 ? "" : "s"}`
         }),
