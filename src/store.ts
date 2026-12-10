@@ -1,0 +1,151 @@
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { type Origin, currentOrigin } from "./origin.ts"
+
+export const STEP_STATUSES = ["todo", "doing", "done", "blocked"] as const
+export type StepStatus = (typeof STEP_STATUSES)[number]
+export type TaskStatus = "active" | "blocked" | "done"
+
+export interface Step {
+  text: string
+  status: StepStatus
+  note: string
+}
+
+export interface LogEntry {
+  at: string
+  text: string
+  by: string
+}
+
+export interface Task {
+  id: string
+  title: string
+  status: TaskStatus
+  origin: Origin
+  created: string
+  updated: string
+  steps: Step[]
+  log: LogEntry[]
+}
+
+export class TkError extends Error {}
+
+export const DIR = process.env.TK_DIR ?? join(homedir(), ".tk", "tasks")
+const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const LOCK_STALE_MS = 10_000
+const LOCK_WAIT_MS = 5_000
+
+const pathOf = (id: string) => join(DIR, `${id}.json`)
+
+export function checkId(id: string | undefined): string {
+  if (!id || !ID_PATTERN.test(id)) {
+    throw new TkError(`bad id "${id ?? ""}": use lowercase letters, digits, "-", "_" or ".", up to 64 chars`)
+  }
+  return id
+}
+
+function readFile(id: string): Task | null {
+  try {
+    return JSON.parse(readFileSync(pathOf(id), "utf8")) as Task
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
+    throw error
+  }
+}
+
+export function get(id: string): Task {
+  const task = readFile(checkId(id))
+  if (!task) throw new TkError(`no task "${id}". \`tk ls\` lists them.`)
+  return task
+}
+
+export function list(): Task[] {
+  mkdirSync(DIR, { recursive: true })
+  return readdirSync(DIR)
+    .filter((name) => name.endsWith(".json"))
+    .flatMap((name) => {
+      const task = readFile(name.slice(0, -".json".length))
+      return task ? [task] : []
+    })
+}
+
+function write(task: Task): void {
+  const tmp = `${pathOf(task.id)}.${process.pid}.tmp`
+  writeFileSync(tmp, `${JSON.stringify(task, null, 2)}\n`)
+  renameSync(tmp, pathOf(task.id))
+}
+
+function withLock<T>(id: string, fn: () => T): T {
+  mkdirSync(DIR, { recursive: true })
+  const lock = `${pathOf(id)}.lock`
+  const deadline = Date.now() + LOCK_WAIT_MS
+  for (;;) {
+    try {
+      mkdirSync(lock)
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      const held = statSync(lock, { throwIfNoEntry: false })
+      if (!held) continue
+      if (Date.now() - held.mtimeMs > LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true })
+      else if (Date.now() > deadline) throw new TkError(`task "${id}" is locked by another writer; try again`)
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    rmdirSync(lock)
+  }
+}
+
+const now = () => new Date().toISOString()
+
+export function create(id: string, title: string, steps: string[]): Task {
+  checkId(id)
+  if (!title.trim()) throw new TkError("a task needs a title")
+  return withLock(id, () => {
+    if (readFile(id)) throw new TkError(`task "${id}" already exists. Use \`tk add\` to add steps.`)
+    const at = now()
+    const origin = currentOrigin()
+    const task: Task = {
+      id,
+      title: title.trim(),
+      status: "active",
+      origin,
+      created: at,
+      updated: at,
+      steps: steps.map((text) => ({ text, status: "todo", note: "" })),
+      log: [{ at, text: "started", by: origin.session }],
+    }
+    write(task)
+    return task
+  })
+}
+
+/** Applies a change to a task under its lock; the change returns the line it logs. */
+export function update(id: string, change: (task: Task) => string): Task {
+  checkId(id)
+  return withLock(id, () => {
+    const task = get(id)
+    const line = change(task)
+    task.updated = now()
+    task.log.push({ at: task.updated, text: line, by: currentOrigin().session })
+    write(task)
+    return task
+  })
+}
+
+export function remove(id: string): void {
+  get(id)
+  rmSync(pathOf(id))
+}
+
+export function stepAt(task: Task, number: string | undefined): Step {
+  const index = Number(number) - 1
+  const step = Number.isInteger(index) ? task.steps[index] : undefined
+  if (!step) throw new TkError(`no step "${number ?? ""}" in "${task.id}": it has steps 1 to ${task.steps.length}`)
+  return step
+}

@@ -1,0 +1,8 @@
+{
+  "name": "tk",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "tui": "0.4.1"
+  }
+}
