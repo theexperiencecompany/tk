@@ -248,7 +248,7 @@ function run(args: string[]): string | null {
     }
     case "ls": {
       const tasks = list().sort((a, b) => b.updated.localeCompare(a.updated))
-      return tasks.length ? tasks.map(render).join("\n\n") : "no tasks yet"
+      return tasks.length ? tasks.map((task) => render(task)).join("\n\n") : "no tasks yet"
     }
     case "rm":
       remove(need(id, "id"))
