@@ -12,13 +12,14 @@ const FLASH_MS = 3_000
 const LOG_LINES = 10
 const NO_GROUP = "ungrouped"
 const PAD = 2
+const LABEL_WIDTH = 10
 
 const C = {
   text: "#ededed",
   muted: "#a1a1a1",
   faint: "#6e6e6e",
   rule: "#2e2e2e",
-  raised: "#1f2937",
+  raised: "#262f3d",
   blue: "#52a8ff",
   green: "#62c073",
   amber: "#ffb224",
@@ -33,7 +34,7 @@ const SHOWN: Record<Shown, { icon: string; color: string }> = {
   stuck: { icon: "▲", color: C.amber },
   blocked: { icon: "✕", color: C.red },
   active: { icon: "●", color: C.green },
-  queued: { icon: "○", color: C.faint },
+  queued: { icon: "○", color: C.muted },
   done: { icon: "✓", color: C.faint },
 }
 const STEP: Record<StepStatus, { icon: string; style: StyleInput }> = {
@@ -42,11 +43,12 @@ const STEP: Record<StepStatus, { icon: string; style: StyleInput }> = {
   todo: { icon: "○", style: fg(C.faint) },
   blocked: { icon: "✕", style: fg(C.red, { bold: true }) },
 }
-const PRIORITY: Record<Priority, { bars: number; color: string; label: string }> = {
-  p0: { bars: 3, color: C.red, label: "urgent" },
-  p1: { bars: 3, color: C.amber, label: "high" },
-  p2: { bars: 2, color: C.muted, label: "normal" },
-  p3: { bars: 1, color: C.faint, label: "low" },
+/** Only urgent and high get a tag in the list; normal and low stay quiet. */
+const PRIORITY: Record<Priority, { label: string; color: string; tag: string }> = {
+  p0: { label: "urgent", color: C.red, tag: "urgent" },
+  p1: { label: "high", color: C.amber, tag: "high" },
+  p2: { label: "normal", color: C.muted, tag: "" },
+  p3: { label: "low", color: C.faint, tag: "" },
 }
 
 interface Live {
@@ -58,7 +60,10 @@ interface Live {
   lastMessage: string
 }
 
-type Row = { kind: "gap" } | { kind: "group"; name: string; tasks: Task[] } | { kind: "task"; task: Task }
+type Row =
+  | { kind: "gap" }
+  | { kind: "group"; name: string; tasks: Task[] }
+  | { kind: "task"; task: Task; part: "title" | "detail" }
 
 interface Editing {
   kind: "title" | "agent"
@@ -90,6 +95,16 @@ function shown(task: Task): Shown {
 
 function agentName(session: string): string {
   return names[session] ?? live.get(session)?.title ?? (session ? session.slice(0, 8) : "no agent")
+}
+
+/** One line on where a task is: the step in hand, the next one, or why it stopped. */
+function whereItIs(task: Task, state: Shown): string {
+  if (state === "done") return `finished ${ago(task.updated)} ago`
+  if (state === "blocked") return task.log.at(-1)?.text ?? "blocked"
+  const doing = task.steps.find((step) => step.status === "doing" || step.status === "blocked")
+  if (doing) return `${state === "stuck" ? `quiet ${ago(task.updated)} · ` : ""}${doing.text}`
+  const next = task.steps.find((step) => step.status === "todo")
+  return next ? `next: ${next.text}` : "no steps"
 }
 
 function readLive(sessions: string[]): Map<string, Live> {
@@ -127,12 +142,15 @@ function rows(): Row[] {
             a.priority.localeCompare(b.priority) ||
             b.updated.localeCompare(a.updated),
         )
-        .map((task): Row => ({ kind: "task", task })),
+        .flatMap((task): Row[] => [
+          { kind: "task", task, part: "title" },
+          { kind: "task", task, part: "detail" },
+        ]),
     ])
 }
 
 function taskIds(all: Row[]): string[] {
-  return all.flatMap((row) => (row.kind === "task" ? [row.task.id] : []))
+  return all.flatMap((row) => (row.kind === "task" && row.part === "title" ? [row.task.id] : []))
 }
 
 function reload(): void {
@@ -143,13 +161,6 @@ function reload(): void {
   if (!ids.includes(highlighted)) highlighted = ids[0] ?? ""
 }
 
-/** Signal bars for a priority, or a red "!" badge for p0. Three cells wide. */
-function drawPriority(frame: Frame, x: number, y: number, priority: Priority, bg?: string): number {
-  if (priority === "p0") return text(frame, x, y, " ! ", { fg: "#ffffff", bg: C.red, bold: true })
-  const { bars, color } = PRIORITY[priority]
-  return [..."▂▄▆"].reduce((at, bar, index) => text(frame, at, y, bar, { fg: index < bars ? color : C.rule, bg }), x)
-}
-
 /** A thin progress line: filled in `color`, the rest a faint track. */
 function drawProgress(frame: Frame, x: number, y: number, width: number, value: number, color: string, bg?: string): number {
   const filled = Math.round(Math.max(0, Math.min(1, value)) * width)
@@ -157,46 +168,56 @@ function drawProgress(frame: Frame, x: number, y: number, width: number, value: 
   return text(frame, at, y, "━".repeat(width - filled), { fg: C.rule, bg })
 }
 
+function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task, part: "title" | "detail"): void {
+  const selected = task.id === highlighted
+  const bg = selected ? C.raised : undefined
+  if (selected) {
+    paint(frame, { x: area.x, y, columns: area.columns, rows: 1 }, { bg })
+    text(frame, area.x, y, "▎", { fg: C.blue, bg })
+  }
+  const state = shown(task)
+  const right = area.x + area.columns - PAD
+  const indent = area.x + PAD + 2
+  const done = task.steps.filter((step) => step.status === "done").length
+  if (part === "title") {
+    text(frame, area.x + PAD, y, SHOWN[state].icon, { fg: SHOWN[state].color, bg })
+    const age = ago(task.created)
+    const { tag, color } = PRIORITY[task.priority]
+    const ageX = right - age.length
+    const tagX = tag ? ageX - 2 - tag.length : ageX
+    text(frame, ageX, y, age, { fg: C.faint, bg })
+    if (tag) text(frame, tagX, y, tag, { fg: color, bg, bold: task.priority === "p0" })
+    const titleColor = state === "done" ? C.faint : C.text
+    text(frame, indent, y, truncate(task.title, tagX - indent - 2), { fg: titleColor, bg, bold: selected })
+    return
+  }
+  const total = task.steps.length
+  const count = `${done}/${total}`
+  const meterWidth = area.columns >= 56 ? 8 : 0
+  const countX = right - count.length
+  const meterX = countX - (meterWidth ? meterWidth + 1 : 0)
+  const meterColor = state === "done" ? C.faint : state === "blocked" ? C.red : state === "stuck" ? C.amber : C.green
+  if (meterWidth) drawProgress(frame, meterX, y, meterWidth, total ? done / total : 0, meterColor, bg)
+  text(frame, countX, y, count, { fg: C.faint, bg })
+  const detailColor = state === "blocked" ? C.red : state === "stuck" ? C.amber : C.faint
+  text(frame, indent, y, truncate(whereItIs(task, state), meterX - indent - 2), { fg: detailColor, bg })
+}
+
 function drawList(frame: Frame, area: Rect): void {
   const all = rows()
-  const at = all.findIndex((row) => row.kind === "task" && row.task.id === highlighted)
+  const at = all.findIndex((row) => row.kind === "task" && row.part === "title" && row.task.id === highlighted)
   if (at - 1 < offset) offset = Math.max(0, at - 2)
-  if (at >= offset + area.rows) offset = at - area.rows + 1
+  if (at + 1 >= offset + area.rows) offset = at + 2 - area.rows
   all.slice(offset, offset + area.rows).forEach((row, index) => {
     const y = area.y + index
     if (row.kind === "gap") return
     if (row.kind === "group") {
       const x = text(frame, area.x + PAD, y, row.name, fg(C.text, { bold: true }), area)
       const open = row.tasks.filter((task) => task.status !== "done").length
-      text(frame, x + 2, y, `${open} open · ${row.tasks.length - open} done`, fg(C.faint), area)
+      text(frame, x + 2, y, `${open} open${open < row.tasks.length ? ` · ${row.tasks.length - open} done` : ""}`, fg(C.faint), area)
       return
     }
-    const { task } = row
-    const selected = task.id === highlighted
-    const bg = selected ? C.raised : undefined
-    if (selected) {
-      paint(frame, { x: area.x, y, columns: area.columns, rows: 1 }, { bg })
-      text(frame, area.x, y, "▌", { fg: C.blue, bg })
-    }
-    const state = shown(task)
-    const done = task.steps.filter((step) => step.status === "done").length
-    const total = task.steps.length
-    const right = area.x + area.columns - 1
-    // Right side, from the edge in: age, count, progress line.
-    const age = ago(task.created).padStart(4)
-    const count = `${done}/${total}`.padStart(5)
-    const meterWidth = area.columns >= 60 ? 6 : 0
-    const ageX = right - age.length
-    const countX = ageX - 1 - count.length
-    const meterX = countX - (meterWidth ? 1 + meterWidth : 0)
-    let x = text(frame, area.x + PAD, y, SHOWN[state].icon, { fg: SHOWN[state].color, bg })
-    x = drawPriority(frame, x + 2, y, task.priority, bg)
-    const titleStyle = state === "done" ? fg(C.faint) : state === "queued" ? fg(C.muted) : fg(C.text, { bold: selected })
-    text(frame, x + 2, y, truncate(task.title, meterX - x - 4), { ...(titleStyle as object), bg })
-    const meterColor = state === "done" ? C.faint : state === "blocked" ? C.red : state === "stuck" ? C.amber : C.green
-    drawProgress(frame, meterX, y, meterWidth, total ? done / total : 0, meterColor, bg)
-    text(frame, countX, y, count, { fg: C.muted, bg })
-    text(frame, ageX, y, age, { fg: C.faint, bg })
+    drawTaskRow(frame, area, y, row.task, row.part)
   })
 }
 
@@ -212,43 +233,43 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
       const end = text(frame, x, y, label, fg(C.text, { bold: true }), area)
       if (extra) text(frame, end + 2, y, extra, fg(C.faint), area)
     })
+  /** A label and its value, the values lined up in one column. */
+  const field = (label: string, value: string, style: StyleInput = fg(C.muted)) =>
+    line((x) => {
+      text(frame, x, y, label, fg(C.faint))
+      text(frame, x + LABEL_WIDTH, y, value, style, area)
+    })
 
   for (const part of wrap(task.title, area.columns).slice(0, 2)) line((x) => text(frame, x, y, part, fg(C.text, { bold: true }), area))
   y++
   const state = shown(task)
-  line((x) => {
-    let at = text(frame, x, y, `${SHOWN[state].icon} ${state}`, fg(SHOWN[state].color, { bold: true }))
-    at = drawPriority(frame, at + 3, y, task.priority)
-    at = text(frame, at + 1, y, PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
-    text(frame, at + 3, y, `# ${task.group || NO_GROUP}`, fg(C.muted), area)
-  })
-  line((x) => text(frame, x, y, `${task.id} · added ${ago(task.created)} ago · updated ${ago(task.updated)} ago`, fg(C.faint), area))
+  field("Status", `${SHOWN[state].icon} ${state}`, fg(SHOWN[state].color, { bold: true }))
+  field("Priority", PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
+  field("Group", task.group || NO_GROUP)
+  field("Added", `${ago(task.created)} ago`)
+  field("Updated", `${ago(task.updated)} ago`)
+  field("Id", task.id, fg(C.faint))
   y++
 
   const o = task.origin
   const session = live.get(o.session)
   heading("Agent", names[o.session] ? "r to rename" : "r to name")
-  line((x) => text(frame, x, y, agentName(o.session), fg(C.blue, { bold: true }), area))
+  field("Name", agentName(o.session), fg(C.blue, { bold: true }))
   if (session) {
-    line((x) => {
-      const working = session.status === "working"
-      let at = text(frame, x, y, `${working ? "●" : "○"} ${session.status}`, fg(working ? C.green : C.muted))
-      at = text(frame, at, y, ` · ${session.model}`, fg(C.muted), area)
-      if (session.cost !== null) at = text(frame, at, y, ` · $${session.cost.toFixed(2)}`, fg(C.muted), area)
-      text(frame, at, y, ` · ${ago(session.lastMessage)} ago`, fg(C.faint), area)
-    })
+    const working = session.status === "working"
+    field("Chat", `${working ? "●" : "○"} ${session.status} · ${ago(session.lastMessage)} ago`, fg(working ? C.green : C.muted))
+    field("Model", `${session.model}${session.cost === null ? "" : ` · $${session.cost.toFixed(2)}`}`)
     if (session.context !== null) {
       const context = session.context
       line((x) => {
-        const at = text(frame, x, y, "context ", fg(C.faint))
-        const end = drawProgress(frame, at, y, 16, context / 100, context > 80 ? C.amber : C.blue)
+        text(frame, x, y, "Context", fg(C.faint))
+        const end = drawProgress(frame, x + LABEL_WIDTH, y, 16, context / 100, context > 80 ? C.amber : C.blue)
         text(frame, end + 1, y, `${Math.round(context)}%`, fg(C.muted))
       })
     }
   }
-  line((x) =>
-    text(frame, x, y, [o.harness, o.host, o.workspace, `${o.repo}@${o.branch}`].filter(Boolean).join(" · "), fg(C.faint), area),
-  )
+  field("Where", [o.harness, o.host, o.workspace].filter(Boolean).join(" · "))
+  field("Branch", `${o.repo}@${o.branch}`)
   y++
 
   const done = task.steps.filter((step) => step.status === "done").length
@@ -269,8 +290,8 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   heading("Activity")
   for (const entry of task.log.slice(-LOG_LINES).reverse()) {
     line((x) => {
-      let at = text(frame, x, y, ago(entry.at).padStart(4), fg(C.faint))
-      at = text(frame, at + 2, y, entry.text, fg(C.muted), area)
+      text(frame, x, y, `${ago(entry.at)} ago`, fg(C.faint))
+      const at = text(frame, x + LABEL_WIDTH, y, entry.text, fg(C.muted), area)
       if (entry.by && entry.by !== o.session) text(frame, at + 2, y, agentName(entry.by), fg(C.blue), area)
     })
   }
@@ -372,7 +393,7 @@ export function view(frame: Frame): void {
     text(frame, PAD, body.y + 2, `Agents add them with tk start <id> "<title>" "<step>" ...`, fg(C.faint))
     return
   }
-  const listWidth = Math.min(72, Math.max(48, Math.floor(body.columns * 0.48)))
+  const listWidth = Math.min(80, Math.max(48, Math.floor(body.columns * 0.52)))
   const [left, rule, right] = split(body, "columns", [listWidth, 1, -1])
   drawList(frame, left)
   for (let y = rule.y; y < rule.y + rule.rows; y++) text(frame, rule.x, y, "│", fg(C.rule))
