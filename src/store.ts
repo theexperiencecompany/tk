@@ -30,6 +30,8 @@ export interface Task {
   priority: Priority
   /** One sentence on what changes and why, shown under the title. */
   description: string
+  /** The task this one is part of, for an agent's own work under what the user asked for. */
+  parent: string
   origin: Origin
   created: string
   updated: string
@@ -59,6 +61,7 @@ function readFile(id: string): Task | null {
     task.group ??= ""
     task.priority ??= DEFAULT_PRIORITY
     task.description ??= ""
+    task.parent ??= ""
     return task
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
@@ -142,14 +145,7 @@ export function nameAgent(id: string, name: string): string {
 }
 
 /** Longest title, step and note, so the viewer stays skimmable. */
-export const MAX = { title: 50, description: 90, step: 50, note: 60, group: 20, agent: 30 } as const
-
-/** A group name: an id short enough to read as a heading. */
-export function checkGroup(value: string | undefined): string {
-  const group = checkId(value, "group")
-  if (group.length > MAX.group) throw new TkError(`group "${group}" is ${group.length} chars; keep it under ${MAX.group}, e.g. wave-1`)
-  return group
-}
+export const MAX = { title: 50, description: 160, step: 50, note: 60, group: 24, agent: 30 } as const
 
 /** Trims text and refuses what is empty or too long to read at a glance. */
 export function checkText(value: string | undefined, what: keyof typeof MAX): string {
@@ -172,6 +168,7 @@ export interface NewTask {
   group: string
   priority: Priority
   description: string
+  parent: string
 }
 
 export function create(id: string, title: string, steps: string[], options: NewTask): Task {
@@ -189,6 +186,7 @@ export function create(id: string, title: string, steps: string[], options: NewT
       group: options.group,
       priority: options.priority,
       description: options.description,
+      parent: options.parent,
       origin,
       created: at,
       updated: at,

@@ -4,7 +4,6 @@ import {
   type StepStatus,
   type Task,
   TkError,
-  checkGroup,
   checkId,
   checkPriority,
   checkText,
@@ -21,8 +20,9 @@ const USAGE = `tk: track long tasks step by step, watched live in \`tk ui\`.
 
 Start and plan
   tk start <id> "<title>" ["<step>" ...]   create a task with its steps, in order
-      -d, --description "<sentence>"       what changes and why, in one sentence
-      -g, --group <group>                  put it in a group, e.g. quieter-messages
+      -d, --description "<text>"           what the user asked for and why, in plain words
+      -g, --group "<group>"                put it in a group, e.g. "Quieter messages"
+      -u, --under <task-id>                your own work under a task the user asked for
       -p, --priority <p0|p1|p2|p3>         p0 urgent, p1 high, p2 normal (default), p3 low
   tk add <id> "<step>" [...]               add steps to the end
 
@@ -37,8 +37,9 @@ Progress
 
 Change
   tk rename <id> "<title>"                 new title
-  tk describe <id> "<sentence>"            new description
-  tk group <id> <group>                    move to another group ("" takes it out)
+  tk describe <id> "<text>"                new description
+  tk under <id> <task-id>                  put it beneath another task ("" undoes it)
+  tk group <id> "<group>"                  move to another group ("" takes it out)
   tk priority <id> <p0|p1|p2|p3>           new priority
   tk agent <id> "<name>"                   name the agent behind a task ("" clears it)
 
@@ -50,23 +51,26 @@ Look
   tk rm <id>                               delete a task
 
 Groups, tasks and steps
-  Group: one goal that several tasks serve, named for the outcome (quieter-messages).
-         Under 20 chars. A task that stands alone needs no group.
-  Task:  one piece of work one agent owns and finishes, about one pull request.
-  Steps: the 3 to 6 milestones inside a task, in order. Subtasks are steps;
-         if a step needs its own steps, it is a task of its own.
+  Task:  one thing the user asked for, in their terms. Long, complex asks are
+         one task each; the agent never invents top-level tasks.
+  Under: work an agent or subagent takes on to deliver a task: start it with
+         --under <task-id> and it shows beneath that task.
+  Group: a theme that several asks share, in plain words ("Quieter messages").
+         Under 24 chars. A lone ask needs no group.
+  Steps: the 3 to 6 milestones inside a task, in order.
 
 Writing tasks
   Title: the outcome in plain words, under 50 chars.
-  Description: one sentence a newcomer understands, under 90 chars: what changes
-         for the user and why. Shown under the title.
+  Description: what the user asked for and why, in their words, under 160 chars.
+         Shown in the details panel.
   Steps: under 50 chars, no files, commands or code. Notes: one short phrase.
   Create tasks in the order they should be done; the viewer numbers them that way.
   Agent names under 30 chars. Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
   tk start gaia-signins "Keep app sign-ins alive" "Spot expired sign-ins" "Renew them on time" \\
-    -d "Renew connected apps before they expire, so the user is never signed out" -g quieter-messages -p p1
+    -d "PostHog keeps signing out; renew connected apps before they expire" -g "Quieter messages" -p p1
+  tk start gaia-signins-refresh "Renew tokens on a schedule" "Find expiring tokens" "Renew them" -u gaia-signins
   tk step gaia-signins 1 doing
   tk step gaia-signins 1 done "found 3 expired"
   tk step gaia-signins 2 you "Approve the renewal schedule"`
@@ -92,19 +96,21 @@ function need(value: string | undefined, what: string): string {
 }
 
 /** Takes `--group` and `--priority` (or -g / -p) out of the arguments, wherever they are. */
-function flags(args: string[]): { positional: string[]; group: string; priority: string; description: string } {
+function flags(args: string[]): { positional: string[]; group: string; priority: string; description: string; under: string } {
   const positional: string[] = []
   let group = ""
   let priority = DEFAULT_PRIORITY as string
   let description = ""
+  let under = ""
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    if (arg === "--group" || arg === "-g") group = checkGroup(args[++index])
+    if (arg === "--group" || arg === "-g") group = checkText(args[++index], "group")
     else if (arg === "--priority" || arg === "-p") priority = checkPriority(args[++index])
+    else if (arg === "--under" || arg === "-u") under = get(need(args[++index], "parent task")).id
     else if (arg === "--description" || arg === "-d") description = checkText(args[++index], "description")
     else positional.push(arg)
   }
-  return { positional, group, priority, description }
+  return { positional, group, priority, description, under }
 }
 
 function run(args: string[]): string | null {
@@ -117,10 +123,11 @@ function run(args: string[]): string | null {
           group: parsed.group,
           priority: checkPriority(parsed.priority),
           description: parsed.description,
+          parent: parsed.under,
         }),
       )
     case "group": {
-      const group = rest[0] === "" ? "" : checkGroup(rest[0])
+      const group = rest[0] === "" ? "" : checkText(rest[0], "group")
       return render(
         update(need(id, "id"), (task) => {
           task.group = group
@@ -134,6 +141,16 @@ function run(args: string[]): string | null {
         update(need(id, "id"), (task) => {
           task.priority = priority
           return `priority ${priority}`
+        }),
+      )
+    }
+    case "under": {
+      const parent = rest[0] === "" ? "" : get(need(rest[0], "parent task")).id
+      if (parent === id) throw new TkError("a task can't be under itself")
+      return render(
+        update(need(id, "id"), (task) => {
+          task.parent = parent
+          return parent ? `now under ${parent}` : "no longer under another task"
         }),
       )
     }

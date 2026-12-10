@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite"
 import { agentServer } from "tui/agent"
 import { Dialog, type Frame, Input, type Mouse, type Rect, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
 import type { Origin } from "./origin.ts"
-import { DIR, type Priority, type StepStatus, type Task, TkError, agentNames, checkGroup, checkText, list, nameAgent, update } from "./store.ts"
+import { DIR, type Priority, type StepStatus, type Task, TkError, agentNames, checkText, list, nameAgent, update } from "./store.ts"
 
 const CONDUCTOR_DB = join(homedir(), "Library", "Application Support", "com.conductor.app", "conductor.db")
 const OPENCODE_DB = join(homedir(), ".local", "share", "opencode", "opencode.db")
@@ -21,9 +21,6 @@ const LIST_MIN = 30
 const DETAIL_MIN = 30
 const INDENT = 2
 const STEP_INDENT = 5
-/** Where a task's title starts after its number and icon. */
-const TITLE_OFFSET = 5
-const DESCRIPTION_LINES = 2
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 const SPINNER_MS = 80
 
@@ -50,7 +47,7 @@ const SHOWN: Record<Shown, { icon: string; color: string; label: string }> = {
   stuck: { label: "stuck", icon: "▲", color: C.amber },
   blocked: { label: "blocked", icon: "✕", color: C.red },
   active: { label: "active", icon: "●", color: C.green },
-  queued: { label: "queued", icon: "○", color: C.muted },
+  queued: { label: "incomplete", icon: "○", color: C.muted },
   done: { label: "done", icon: "✓", color: C.green },
 }
 const STEP: Record<StepStatus, { icon: string; style: StyleInput }> = {
@@ -82,8 +79,7 @@ type Row =
   | { kind: "agent"; key: string; name: string; tasks: Task[] }
   | { kind: "group"; key: string; name: string; agent: string; tasks: Task[] }
   | { kind: "task"; key: string; task: Task; depth: number; number: number }
-  | { kind: "description"; key: string; text: string; depth: number }
-type Selectable = Exclude<Row, { kind: "gap" | "description" }>
+type Selectable = Exclude<Row, { kind: "gap" }>
 
 interface Editing {
   row: Selectable
@@ -101,8 +97,6 @@ const collapsed = new Set<string>()
 /** The list's width once someone drags the divider; null keeps the automatic width. */
 let listWidth: number | null = null
 let dragging = false
-/** The list's width in the last frame, so descriptions wrap to fit it. */
-let listColumns = LIST_MAX
 /** Where the last frame drew the divider and each selectable line, for the mouse. */
 let dividerX = -1
 let lineKeys = new Map<number, string>()
@@ -188,18 +182,23 @@ const byAttention = ([a, ta]: [string, Task[]], [b, tb]: [string, Task[]]) => ra
 const firstCreated = (group: Task[]) => group.map((task) => task.created).sort()[0]
 const byCreation = ([, ta]: [string, Task[]], [, tb]: [string, Task[]]) => firstCreated(ta).localeCompare(firstCreated(tb))
 
+/** Tasks in order, each followed by the work agents took on under it, one level deeper. */
 function taskRows(own: Task[], depth: number): Row[] {
-  return own.sort(inOrder).flatMap((task, index): Row[] => {
-    const key = taskKey(task.id)
-    const title: Row = { kind: "task", key, task, depth, number: index + 1 }
-    const width = listColumns - PAD * 2 - INDENT * depth - TITLE_OFFSET
-    const lines = wrap(task.description, Math.max(10, width)).slice(0, DESCRIPTION_LINES)
-    return [title, ...lines.map((line): Row => ({ kind: "description", key, text: line, depth }))]
-  })
+  return own.sort(inOrder).flatMap((task, index): Row[] => [
+    ...(index > 0 && depth > 0 && !task.parent ? [{ kind: "gap" } as const] : []),
+    { kind: "task", key: taskKey(task.id), task, depth, number: index + 1 },
+    ...taskRows(
+      tasks.filter((child) => child.parent === task.id),
+      depth + 1,
+    ),
+  ])
 }
 
+/** Tasks no other listed task owns: what the user asked for. */
+const topLevel = (items: Task[]) => items.filter((task) => !tasks.some((other) => other.id === task.parent))
+
 function rows(): Row[] {
-  return bucket(tasks, (task) => agentName(task.origin.session))
+  return bucket(topLevel(tasks), (task) => agentName(task.origin.session))
     .sort(byAttention)
     .flatMap(([agent, own], index): Row[] => {
       const header: Row[] = [...(index > 0 ? [{ kind: "gap" } as const] : []), { kind: "agent", key: agentKey(agent), name: agent, tasks: own }]
@@ -222,7 +221,7 @@ function rows(): Row[] {
     })
 }
 
-const selectable = (all: Row[]): Selectable[] => all.filter((row): row is Selectable => row.kind !== "gap" && row.kind !== "description")
+const selectable = (all: Row[]): Selectable[] => all.filter((row): row is Selectable => row.kind !== "gap")
 const current = (): Selectable | undefined => selectable(rows()).find((row) => row.key === highlighted)
 
 function reload(): void {
@@ -285,23 +284,15 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
 }
 
 function drawList(frame: Frame, area: Rect): void {
-  if (listColumns !== area.columns) listColumns = area.columns
   const all = rows()
   const at = all.findIndex((row) => row.kind !== "gap" && row.key === highlighted)
-  let end = at
-  while (all[end + 1]?.kind === "description") end++
+  const end = at
   if (at - 1 < offset) offset = Math.max(0, at - 2)
   if (end >= offset + area.rows) offset = end + 1 - area.rows
   lineKeys = new Map()
   all.slice(offset, offset + area.rows).forEach((row, index) => {
     if (row.kind === "gap") return
     lineKeys.set(area.y + index, row.key)
-    if (row.kind === "description") {
-      const bg = selection(frame, area, area.y + index, row.key)
-      const x = area.x + PAD + INDENT * row.depth + TITLE_OFFSET
-      text(frame, x, area.y + index, row.text, { fg: C.faint, bg }, area)
-      return
-    }
     drawRow(frame, area, area.y + index, row)
   })
 }
@@ -342,7 +333,12 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
   const state = shown(task)
   const done = task.steps.filter((step) => step.status === "done").length
   out.title(task.title)
-  if (task.description) for (const part of wrap(task.description, area.columns)) out.line((x) => text(frame, x, out.y(), part, fg(C.muted), area))
+  const parent = tasks.find((other) => other.id === task.parent)
+  if (parent) out.line((x) => text(frame, x, out.y(), `part of ${parent.title}`, fg(C.faint), area))
+  if (task.description) {
+    out.space()
+    for (const part of wrap(task.description, area.columns)) out.line((x) => text(frame, x, out.y(), part, fg(C.muted), area))
+  }
   out.space()
   out.line((x) => {
     const y = out.y()
@@ -451,7 +447,7 @@ const EDITOR_TITLE: Record<Selectable["kind"], string> = { task: " Rename task "
 const EDITOR_HINT: Record<Selectable["kind"], string> = {
   task: "The outcome in plain words",
   agent: "Empty goes back to the chat title",
-  group: "lowercase-with-dashes",
+  group: "A theme in plain words",
 }
 
 function drawEditor(frame: Frame): void {
@@ -506,7 +502,7 @@ function rename(row: Selectable, value: string): string {
     collapsed.delete(row.key)
     return value.trim() ? `Agent renamed to ${value.trim()}` : "Agent name cleared"
   }
-  const group = checkGroup(value.trim())
+  const group = checkText(value, "group")
   for (const task of row.tasks) {
     update(task.id, (stored) => {
       stored.group = group
