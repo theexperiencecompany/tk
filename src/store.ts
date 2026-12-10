@@ -111,6 +111,33 @@ function withLock<T>(id: string, fn: () => T): T {
 
 const now = () => new Date().toISOString()
 
+const AGENTS = join(DIR, ".agents")
+
+/** Names people gave agents, by session id. An agent without one shows its chat title. */
+export function agentNames(): Record<string, string> {
+  try {
+    return JSON.parse(readFileSync(AGENTS, "utf8")) as Record<string, string>
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}
+    throw error
+  }
+}
+
+/** Names the agent that owns a task; an empty name goes back to the chat title. */
+export function nameAgent(id: string, name: string): string {
+  const session = get(id).origin.session
+  if (!session) throw new TkError(`task "${id}" was started outside an agent chat, so it has no agent to name`)
+  withLock(".agents", () => {
+    const names = agentNames()
+    if (name.trim()) names[session] = name.trim()
+    else delete names[session]
+    const tmp = `${AGENTS}.${process.pid}.tmp`
+    writeFileSync(tmp, `${JSON.stringify(names, null, 2)}\n`)
+    renameSync(tmp, AGENTS)
+  })
+  return session
+}
+
 export function checkPriority(value: string | undefined): Priority {
   if (!PRIORITIES.includes(value as Priority)) throw new TkError(`priority must be one of ${PRIORITIES.join(", ")} (p0 is most urgent)`)
   return value as Priority

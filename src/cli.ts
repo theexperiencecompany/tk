@@ -8,6 +8,7 @@ import {
   checkPriority,
   create,
   get,
+  nameAgent,
   list,
   remove,
   stepAt,
@@ -25,6 +26,8 @@ const USAGE = `tk tracks long tasks step by step. Every command names the task b
   tk done <id> ["<note>"]                  the task is finished
   tk group <id> <group>                    move a task into a group
   tk priority <id> <p0|p1|p2|p3>           p0 is most urgent; p2 is the default
+  tk rename <id> "<title>"                 change a task's title
+  tk agent <id> "<name>"                   name the agent that owns a task ("" clears it)
   tk show <id>                             print one task
   tk ls                                    list every task
   tk rm <id>                               delete a task
@@ -97,6 +100,18 @@ function run(args: string[]): string | null {
         }),
       )
     }
+    case "rename": {
+      const title = need(rest[0], "title").trim()
+      return render(
+        update(need(id, "id"), (task) => {
+          task.title = title
+          return `renamed to ${title}`
+        }),
+      )
+    }
+    case "agent":
+      nameAgent(need(id, "id"), rest[0] ?? "")
+      return rest[0]?.trim() ? `named the agent behind ${id} "${rest[0].trim()}"` : `cleared the agent name behind ${id}`
     case "add": {
       if (rest.length === 0) throw new TkError("missing step text")
       return render(

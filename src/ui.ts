@@ -2,19 +2,52 @@ import { existsSync, watch } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { type Frame, type Rect, type StyleInput, runApp, split, text, truncate } from "tui"
-import { DIR, type Priority, type StepStatus, type Task, list } from "./store.ts"
+import { Dialog, type Frame, Input, type Rect, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
+import { DIR, type Priority, type StepStatus, type Task, TkError, agentNames, list, nameAgent, update } from "./store.ts"
 
 const CONDUCTOR_DB = join(homedir(), "Library", "Application Support", "com.conductor.app", "conductor.db")
 const REFRESH_MS = 5_000
 const STUCK_AFTER_MS = 20 * 60_000
-const LOG_LINES = 12
+const FLASH_MS = 3_000
+const LOG_LINES = 10
 const NO_GROUP = "ungrouped"
-const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", done: "[x]", blocked: "[!]" }
+const PAD = 2
 
-/** What a row shows: the stored status, refined by what the steps and the chat say. */
+const C = {
+  text: "#ededed",
+  muted: "#a1a1a1",
+  faint: "#6e6e6e",
+  rule: "#2e2e2e",
+  raised: "#1f2937",
+  blue: "#52a8ff",
+  green: "#62c073",
+  amber: "#ffb224",
+  red: "#ff6166",
+} as const
+const fg = (color: string, extra: StyleInput = {}): StyleInput => ({ fg: color, ...(extra as object) }) as StyleInput
+
+/** What a task looks like right now: its stored status, refined by its steps and its chat. */
 type Shown = "stuck" | "blocked" | "active" | "queued" | "done"
 const SHOWN_ORDER: Record<Shown, number> = { stuck: 0, blocked: 1, active: 2, queued: 3, done: 4 }
+const SHOWN: Record<Shown, { icon: string; color: string }> = {
+  stuck: { icon: "▲", color: C.amber },
+  blocked: { icon: "✕", color: C.red },
+  active: { icon: "●", color: C.green },
+  queued: { icon: "○", color: C.faint },
+  done: { icon: "✓", color: C.faint },
+}
+const STEP: Record<StepStatus, { icon: string; style: StyleInput }> = {
+  done: { icon: "✓", style: fg(C.green) },
+  doing: { icon: "▸", style: fg(C.amber, { bold: true }) },
+  todo: { icon: "○", style: fg(C.faint) },
+  blocked: { icon: "✕", style: fg(C.red, { bold: true }) },
+}
+const PRIORITY: Record<Priority, { bars: number; color: string; label: string }> = {
+  p0: { bars: 3, color: C.red, label: "urgent" },
+  p1: { bars: 3, color: C.amber, label: "high" },
+  p2: { bars: 2, color: C.muted, label: "normal" },
+  p3: { bars: 1, color: C.faint, label: "low" },
+}
 
 interface Live {
   title: string
@@ -25,12 +58,20 @@ interface Live {
   lastMessage: string
 }
 
-type Row = { kind: "group"; name: string; tasks: Task[] } | { kind: "task"; task: Task }
+type Row = { kind: "gap" } | { kind: "group"; name: string; tasks: Task[] } | { kind: "task"; task: Task }
+
+interface Editing {
+  kind: "title" | "agent"
+  value: string
+}
 
 let tasks: Task[] = []
 let live = new Map<string, Live>()
+let names: Record<string, string> = {}
 let highlighted = ""
 let offset = 0
+let editing: Editing | null = null
+let flash = { text: "", error: false, until: 0 }
 
 function ago(iso: string): string {
   const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000))
@@ -47,14 +88,8 @@ function shown(task: Task): Shown {
   return quiet && live.get(task.origin.session)?.status !== "working" ? "stuck" : "active"
 }
 
-function priorityStyle(frame: Frame, priority: Priority): StyleInput | undefined {
-  const { theme } = frame
-  return { p0: theme.destructive, p1: theme.warning, p2: undefined, p3: theme.muted }[priority]
-}
-
-function shownStyle(frame: Frame, value: Shown): StyleInput | undefined {
-  const { theme } = frame
-  return { stuck: theme.destructive, blocked: theme.destructive, active: theme.success, queued: theme.muted, done: theme.muted }[value]
+function agentName(session: string): string {
+  return names[session] ?? live.get(session)?.title ?? (session ? session.slice(0, 8) : "no agent")
 }
 
 function readLive(sessions: string[]): Map<string, Live> {
@@ -82,7 +117,8 @@ function rows(): Row[] {
   const rank = (group: Task[]) => Math.min(...group.map((task) => SHOWN_ORDER[shown(task)]))
   return [...groups.entries()]
     .sort(([a, ga], [b, gb]) => (a === NO_GROUP ? 1 : b === NO_GROUP ? -1 : rank(ga) - rank(gb) || a.localeCompare(b)))
-    .flatMap(([name, group]): Row[] => [
+    .flatMap(([name, group], index): Row[] => [
+      ...(index > 0 ? [{ kind: "gap" } as const] : []),
       { kind: "group", name, tasks: group },
       ...group
         .sort(
@@ -101,89 +137,248 @@ function taskIds(all: Row[]): string[] {
 
 function reload(): void {
   tasks = list()
+  names = agentNames()
   live = readLive([...new Set(tasks.map((task) => task.origin.session).filter(Boolean))])
   const ids = taskIds(rows())
   if (!ids.includes(highlighted)) highlighted = ids[0] ?? ""
 }
 
+/** Signal bars for a priority, or a red "!" badge for p0. Three cells wide. */
+function drawPriority(frame: Frame, x: number, y: number, priority: Priority, bg?: string): number {
+  if (priority === "p0") return text(frame, x, y, " ! ", { fg: "#ffffff", bg: C.red, bold: true })
+  const { bars, color } = PRIORITY[priority]
+  return [..."▂▄▆"].reduce((at, bar, index) => text(frame, at, y, bar, { fg: index < bars ? color : C.rule, bg }), x)
+}
+
+/** A thin progress line: filled in `color`, the rest a faint track. */
+function drawProgress(frame: Frame, x: number, y: number, width: number, value: number, color: string, bg?: string): number {
+  const filled = Math.round(Math.max(0, Math.min(1, value)) * width)
+  const at = text(frame, x, y, "━".repeat(filled), { fg: color, bg })
+  return text(frame, at, y, "━".repeat(width - filled), { fg: C.rule, bg })
+}
+
 function drawList(frame: Frame, area: Rect): void {
   const all = rows()
   const at = all.findIndex((row) => row.kind === "task" && row.task.id === highlighted)
-  if (at < offset) offset = Math.max(0, at - 1)
+  if (at - 1 < offset) offset = Math.max(0, at - 2)
   if (at >= offset + area.rows) offset = at - area.rows + 1
   all.slice(offset, offset + area.rows).forEach((row, index) => {
     const y = area.y + index
+    if (row.kind === "gap") return
     if (row.kind === "group") {
-      const counts = (["stuck", "blocked", "active", "queued", "done"] as const)
-        .map((value) => [value, row.tasks.filter((task) => shown(task) === value).length] as const)
-        .filter(([, count]) => count > 0)
-        .map(([value, count]) => `${count} ${value}`)
-        .join(" · ")
-      const x = text(frame, area.x, y, row.name, frame.theme.heading, area)
-      text(frame, x + 2, y, counts, frame.theme.muted, area)
+      const x = text(frame, area.x + PAD, y, row.name, fg(C.text, { bold: true }), area)
+      const open = row.tasks.filter((task) => task.status !== "done").length
+      text(frame, x + 2, y, `${open} open · ${row.tasks.length - open} done`, fg(C.faint), area)
       return
     }
     const { task } = row
     const selected = task.id === highlighted
-    const done = task.steps.filter((step) => step.status === "done").length
+    const bg = selected ? C.raised : undefined
+    if (selected) {
+      paint(frame, { x: area.x, y, columns: area.columns, rows: 1 }, { bg })
+      text(frame, area.x, y, "▌", { fg: C.blue, bg })
+    }
     const state = shown(task)
-    const base: StyleInput = selected ? { inverse: true } : {}
-    const cell = (x: number, value: string, style?: StyleInput) =>
-      text(frame, x, y, value, { ...(style as object), ...base }, area)
-    let x = cell(area.x, selected ? "> " : "  ")
-    x = cell(x, `${task.priority} `, priorityStyle(frame, task.priority))
-    const idWidth = Math.max(8, area.columns - 24)
-    x = cell(x, truncate(task.id, idWidth).padEnd(idWidth + 1))
-    x = cell(x, `${done}/${task.steps.length}`.padEnd(6))
-    x = cell(x, ago(task.created).padStart(4).padEnd(5), frame.theme.muted)
-    cell(x, state, shownStyle(frame, state))
+    const done = task.steps.filter((step) => step.status === "done").length
+    const total = task.steps.length
+    const right = area.x + area.columns - 1
+    // Right side, from the edge in: age, count, progress line.
+    const age = ago(task.created).padStart(4)
+    const count = `${done}/${total}`.padStart(5)
+    const meterWidth = 6
+    const ageX = right - age.length
+    const countX = ageX - 1 - count.length
+    const meterX = countX - 1 - meterWidth
+    let x = text(frame, area.x + PAD, y, SHOWN[state].icon, { fg: SHOWN[state].color, bg })
+    x = drawPriority(frame, x + 2, y, task.priority, bg)
+    const titleStyle = state === "done" ? fg(C.faint) : state === "queued" ? fg(C.muted) : fg(C.text, { bold: selected })
+    text(frame, x + 2, y, truncate(task.title, meterX - x - 4), { ...(titleStyle as object), bg })
+    const meterColor = state === "done" ? C.faint : state === "blocked" ? C.red : state === "stuck" ? C.amber : C.green
+    drawProgress(frame, meterX, y, meterWidth, total ? done / total : 0, meterColor, bg)
+    text(frame, countX, y, count, { fg: C.muted, bg })
+    text(frame, ageX, y, age, { fg: C.faint, bg })
   })
 }
 
 function drawDetail(frame: Frame, area: Rect, task: Task): void {
   let y = area.y
-  const line = (value: string, style?: StyleInput) => {
-    if (y < area.y + area.rows) text(frame, area.x, y++, value, style, area)
+  const bottom = area.y + area.rows
+  const line = (draw: (x: number) => void) => {
+    if (y < bottom) draw(area.x)
+    y++
   }
-  const { theme } = frame
-  line(task.title, theme.heading)
+  const heading = (label: string, extra = "") =>
+    line((x) => {
+      const end = text(frame, x, y, label, fg(C.text, { bold: true }), area)
+      if (extra) text(frame, end + 2, y, extra, fg(C.faint), area)
+    })
+
+  for (const part of wrap(task.title, area.columns).slice(0, 2)) line((x) => text(frame, x, y, part, fg(C.text, { bold: true }), area))
+  y++
   const state = shown(task)
-  line(`${task.priority} · ${state} · ${task.group || NO_GROUP}`, priorityStyle(frame, task.priority) ?? shownStyle(frame, state))
-  line(`added ${ago(task.created)} ago · updated ${ago(task.updated)} ago`, theme.muted)
+  line((x) => {
+    let at = text(frame, x, y, `${SHOWN[state].icon} ${state}`, fg(SHOWN[state].color, { bold: true }))
+    at = drawPriority(frame, at + 3, y, task.priority)
+    at = text(frame, at + 1, y, PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
+    text(frame, at + 3, y, `# ${task.group || NO_GROUP}`, fg(C.muted), area)
+  })
+  line((x) => text(frame, x, y, `${task.id} · added ${ago(task.created)} ago · updated ${ago(task.updated)} ago`, fg(C.faint), area))
+  y++
+
   const o = task.origin
-  line(`${o.harness} in ${o.host}${o.workspace ? ` · ${o.workspace}` : ""} · ${o.repo}@${o.branch}`, theme.muted)
   const session = live.get(o.session)
+  heading("Agent", names[o.session] ? "r to rename" : "r to name")
+  line((x) => text(frame, x, y, agentName(o.session), fg(C.blue, { bold: true }), area))
   if (session) {
-    line(`chat: ${session.title}`, theme.info)
-    const context = session.context === null ? "" : ` · context ${Math.round(session.context)}%`
-    const cost = session.cost === null ? "" : ` · $${session.cost.toFixed(2)}`
-    line(`${session.status} · ${session.model}${context}${cost} · last message ${ago(session.lastMessage)} ago`, theme.muted)
+    line((x) => {
+      const working = session.status === "working"
+      let at = text(frame, x, y, `${working ? "●" : "○"} ${session.status}`, fg(working ? C.green : C.muted))
+      at = text(frame, at, y, ` · ${session.model}`, fg(C.muted), area)
+      if (session.cost !== null) at = text(frame, at, y, ` · $${session.cost.toFixed(2)}`, fg(C.muted), area)
+      text(frame, at, y, ` · ${ago(session.lastMessage)} ago`, fg(C.faint), area)
+    })
+    if (session.context !== null) {
+      const context = session.context
+      line((x) => {
+        const at = text(frame, x, y, "context ", fg(C.faint))
+        const end = drawProgress(frame, at, y, 16, context / 100, context > 80 ? C.amber : C.blue)
+        text(frame, end + 1, y, `${Math.round(context)}%`, fg(C.muted))
+      })
+    }
+  }
+  line((x) =>
+    text(frame, x, y, [o.harness, o.host, o.workspace, `${o.repo}@${o.branch}`].filter(Boolean).join(" · "), fg(C.faint), area),
+  )
+  y++
+
+  const done = task.steps.filter((step) => step.status === "done").length
+  heading("Steps", `${done} of ${task.steps.length}`)
+  for (const step of task.steps) {
+    const { icon, style } = STEP[step.status]
+    const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
+    wrap(step.text, area.columns - 2).forEach((part, index) =>
+      line((x) => {
+        if (index === 0) text(frame, x, y, icon, style)
+        text(frame, x + 2, y, part, textStyle, area)
+      }),
+    )
+    if (step.note) wrap(step.note, area.columns - 2).forEach((part) => line((x) => text(frame, x + 2, y, part, fg(C.faint), area)))
   }
   y++
-  task.steps.forEach((step, index) => {
-    const style =
-      step.status === "done" ? theme.success : step.status === "blocked" ? theme.destructive : step.status === "doing" ? theme.warning : undefined
-    line(`${index + 1}. ${MARK[step.status]} ${step.text}${step.note ? `  (${step.note})` : ""}`, style)
-  })
-  y++
-  line("log", theme.heading)
+
+  heading("Activity")
   for (const entry of task.log.slice(-LOG_LINES).reverse()) {
-    const by = entry.by && entry.by !== o.session ? ` [${live.get(entry.by)?.title ?? entry.by.slice(0, 8)}]` : ""
-    line(`${ago(entry.at).padStart(4)}  ${entry.text}${by}`, theme.muted)
+    line((x) => {
+      let at = text(frame, x, y, ago(entry.at).padStart(4), fg(C.faint))
+      at = text(frame, at + 2, y, entry.text, fg(C.muted), area)
+      if (entry.by && entry.by !== o.session) text(frame, at + 2, y, agentName(entry.by), fg(C.blue), area)
+    })
   }
 }
 
-export function view(frame: Frame): void {
-  const [body, footer] = split(frame.rect, "rows", [-1, 1])
-  if (tasks.length === 0) {
-    text(frame, 1, body.y + 1, `No tasks yet. Agents add them with \`tk start <id> "<title>" "<step>" ...\`.`, frame.theme.muted)
-  } else {
-    const [left, right] = split(body, "columns", [Math.min(64, Math.max(44, Math.floor(body.columns * 0.5))), -1], 2)
-    drawList(frame, left)
-    const task = tasks.find((candidate) => candidate.id === highlighted)
-    if (task) drawDetail(frame, right, task)
+function drawHeader(frame: Frame, area: Rect): void {
+  let x = text(frame, area.x + PAD, area.y, "tk", fg(C.text, { bold: true }))
+  x = text(frame, x + 1, area.y, "agent tasks", fg(C.faint)) + 3
+  for (const state of Object.keys(SHOWN_ORDER) as Shown[]) {
+    const count = tasks.filter((task) => shown(task) === state).length
+    if (count === 0) continue
+    x = text(frame, x, area.y, `${SHOWN[state].icon} `, fg(SHOWN[state].color))
+    x = text(frame, x, area.y, `${count} ${state}`, fg(C.muted)) + 3
   }
-  text(frame, 1, footer.y, `j/k move · q quit · age = time since added · p0 red, p1 yellow, p3 dim   ${DIR}`, frame.theme.muted)
+}
+
+function drawFooter(frame: Frame, area: Rect): void {
+  if (Date.now() < flash.until) {
+    text(frame, area.x + PAD, area.y, `${flash.error ? "✕" : "✓"} ${flash.text}`, fg(flash.error ? C.red : C.green), area)
+    return
+  }
+  const hints: [string, string][] = [
+    ["↑↓", "move"],
+    ["r", "rename agent"],
+    ["e", "edit title"],
+    ["q", "quit"],
+  ]
+  let x = area.x + PAD
+  for (const [key, label] of hints) {
+    x = text(frame, x, area.y, key, fg(C.text, { bold: true }))
+    x = text(frame, x + 1, area.y, label, fg(C.faint)) + 3
+  }
+}
+
+function drawEditor(frame: Frame, task: Task | undefined): void {
+  const current = editing
+  Dialog.Root(
+    frame,
+    {
+      id: "editor",
+      open: current !== null && task !== undefined,
+      title: current?.kind === "agent" ? " Name this agent " : " Edit title ",
+      onOpenChange: (open) => {
+        if (!open) editing = null
+        frame.redraw()
+      },
+    },
+    (root) =>
+      Dialog.Content(root, center(frame.rect, Math.min(64, frame.rect.columns - 4), 5), (content) => {
+        if (!current || !task) return
+        const inside = { ...content.rect, x: content.rect.x + 1, columns: content.rect.columns - 2 }
+        Input.Root(
+          frame,
+          {
+            id: "editor-input",
+            label: current.kind === "agent" ? "Agent name" : "Title",
+            value: current.value,
+            autoFocus: true,
+            placeholder: current.kind === "agent" ? "Empty goes back to the chat title" : "Task title",
+            onValueChange: (value) => {
+              current.value = value
+            },
+            onSubmit: (value) => save(task, current.kind, value),
+          },
+          (input) => Input.Field(input, { ...inside, rows: 1 }),
+        )
+        text(frame, inside.x, inside.y + 2, "enter saves · esc cancels", fg(C.faint), inside)
+      }),
+  )
+}
+
+function save(task: Task, kind: Editing["kind"], value: string): void {
+  try {
+    if (kind === "agent") {
+      nameAgent(task.id, value)
+      flash = { text: value.trim() ? `Agent named ${value.trim()}` : "Agent name cleared", error: false, until: Date.now() + FLASH_MS }
+    } else {
+      if (!value.trim()) throw new TkError("a task needs a title")
+      update(task.id, (stored) => {
+        stored.title = value.trim()
+        return `renamed to ${stored.title}`
+      })
+      flash = { text: "Title saved", error: false, until: Date.now() + FLASH_MS }
+    }
+  } catch (error) {
+    if (!(error instanceof TkError)) throw error
+    flash = { text: error.message, error: true, until: Date.now() + FLASH_MS }
+  }
+  editing = null
+  reload()
+}
+
+export function view(frame: Frame): void {
+  const [header, , body, , footer] = split(frame.rect, "rows", [1, 1, -1, 1, 1])
+  drawHeader(frame, header)
+  drawFooter(frame, footer)
+  if (tasks.length === 0) {
+    text(frame, PAD, body.y + 1, "No tasks yet.", fg(C.text, { bold: true }))
+    text(frame, PAD, body.y + 2, `Agents add them with tk start <id> "<title>" "<step>" ...`, fg(C.faint))
+    return
+  }
+  const listWidth = Math.min(72, Math.max(48, Math.floor(body.columns * 0.48)))
+  const [left, rule, right] = split(body, "columns", [listWidth, 1, -1])
+  drawList(frame, left)
+  for (let y = rule.y; y < rule.y + rule.rows; y++) text(frame, rule.x, y, "│", fg(C.rule))
+  const task = tasks.find((candidate) => candidate.id === highlighted)
+  if (task) drawDetail(frame, { ...right, x: right.x + PAD + 1, columns: right.columns - PAD * 2 - 1 }, task)
+  drawEditor(frame, task)
 }
 
 function move(by: number): void {
@@ -192,11 +387,20 @@ function move(by: number): void {
   highlighted = ids[Math.min(ids.length - 1, Math.max(0, at + by))] ?? highlighted
 }
 
+function startEditing(kind: Editing["kind"]): void {
+  const task = tasks.find((candidate) => candidate.id === highlighted)
+  if (!task) return
+  editing = { kind, value: kind === "agent" ? (names[task.origin.session] ?? "") : task.title }
+}
+
 export function keys(key: { name: string; text?: string }, stop: () => void): boolean {
+  if (editing) return false
   const name = key.name === "char" ? key.text : key.name
   if (name === "q") stop()
   else if (name === "down" || name === "j") move(1)
   else if (name === "up" || name === "k") move(-1)
+  else if (name === "r") startEditing("agent")
+  else if (name === "e") startEditing("title")
   else return false
   return true
 }
