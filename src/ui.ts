@@ -82,6 +82,16 @@ let editing: Editing | null = null
 let detailOpen = true
 let flash = { text: "", error: false, until: 0 }
 
+const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+const SPINNER_MS = 80
+
+/** A task's icon: a spinner while it is in progress, its fixed mark otherwise. Keeps frames coming while one spins. */
+function iconOf(frame: Frame, state: Shown): string {
+  if (state !== "active") return SHOWN[state].icon
+  frame.animate()
+  return SPINNER[Math.floor(frame.time / SPINNER_MS) % SPINNER.length]
+}
+
 function ago(iso: string): string {
   const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000))
   if (seconds < 60) return `${seconds}s`
@@ -196,7 +206,7 @@ function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task, depth: num
   const right = area.x + area.columns - PAD
   const tagX = tag ? right - tag.length : right
   const x = area.x + PAD + INDENT * depth
-  text(frame, x, y, SHOWN[state].icon, { fg: SHOWN[state].color, bg })
+  text(frame, x, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
   text(frame, x + 2, y, truncate(task.title, tagX - x - 4), { fg: state === "done" ? C.faint : C.text, bg, bold: selected })
   if (tag) text(frame, tagX, y, tag, { fg: tagColor, bg, bold: task.priority === "p0" })
 }
@@ -245,7 +255,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   for (const part of wrap(task.title, area.columns).slice(0, 2)) line((x) => text(frame, x, y, part, fg(C.text, { bold: true }), area))
   y++
   const state = shown(task)
-  field("Status", `${SHOWN[state].icon} ${state}`, fg(SHOWN[state].color, { bold: true }))
+  field("Status", `${iconOf(frame, state)} ${state}`, fg(SHOWN[state].color, { bold: true }))
   field("Agent", agentName(task.origin.session), fg(C.blue, { bold: true }))
   if (task.group) field("Group", task.group, fg(C.text))
   field("Priority", PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
@@ -267,7 +277,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
     const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
     wrap(step.text, area.columns - 2).forEach((part, index) =>
       line((x) => {
-        if (index === 0) text(frame, x, y, icon, style)
+        if (index === 0) text(frame, x, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
         text(frame, x + 2, y, part, textStyle, area)
       }),
     )
@@ -304,7 +314,7 @@ function drawFooter(frame: Frame, area: Rect): void {
   }
   const hints: [string, string][] = [
     ["↑↓", "move"],
-    ["enter", detailOpen ? "hide details" : "show details"],
+    detailOpen ? ["esc", "hide details"] : ["enter", "show details"],
     ["r", "name agent"],
     ["e", "edit title"],
     ["q", "quit"],
@@ -417,7 +427,8 @@ export function keys(key: { name: string; text?: string }, stop: () => void): bo
   else if (name === "up" || name === "k") move(-1)
   else if (name === "r") startEditing("agent")
   else if (name === "e") startEditing("title")
-  else if (name === "enter") detailOpen = !detailOpen
+  else if (name === "enter") detailOpen = true
+  else if (name === "escape") detailOpen = false
   else return false
   return true
 }
