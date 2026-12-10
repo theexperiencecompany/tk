@@ -185,10 +185,10 @@ function drawList(frame: Frame, area: Rect): void {
     // Right side, from the edge in: age, count, progress line.
     const age = ago(task.created).padStart(4)
     const count = `${done}/${total}`.padStart(5)
-    const meterWidth = 6
+    const meterWidth = area.columns >= 60 ? 6 : 0
     const ageX = right - age.length
     const countX = ageX - 1 - count.length
-    const meterX = countX - 1 - meterWidth
+    const meterX = countX - (meterWidth ? 1 + meterWidth : 0)
     let x = text(frame, area.x + PAD, y, SHOWN[state].icon, { fg: SHOWN[state].color, bg })
     x = drawPriority(frame, x + 2, y, task.priority, bg)
     const titleStyle = state === "done" ? fg(C.faint) : state === "queued" ? fg(C.muted) : fg(C.text, { bold: selected })
