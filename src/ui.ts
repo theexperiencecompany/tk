@@ -12,12 +12,12 @@ const OPENCODE_PREFIX = "ses_"
 const REFRESH_MS = 5_000
 const STUCK_AFTER_MS = 20 * 60_000
 const FLASH_MS = 3_000
-const LOG_LINES = 10
 const PAD = 3
 const LABEL_WIDTH = 10
 const LIST_MAX = 60
 const LIST_ALONE_MAX = 100
 const INDENT = 2
+const STEP_INDENT = 5
 
 const C = {
   text: "#ededed",
@@ -29,22 +29,25 @@ const C = {
   green: "#62c073",
   amber: "#ffb224",
   red: "#ff6166",
+  pink: "#f472b6",
 } as const
 const fg = (color: string, extra: StyleInput = {}): StyleInput => ({ fg: color, ...(extra as object) }) as StyleInput
 
 /** What a task looks like right now: its stored status, refined by its steps and its chat. */
-type Shown = "stuck" | "blocked" | "active" | "queued" | "done"
-const SHOWN_ORDER: Record<Shown, number> = { stuck: 0, blocked: 1, active: 2, queued: 3, done: 4 }
-const SHOWN: Record<Shown, { icon: string; color: string }> = {
-  stuck: { icon: "▲", color: C.amber },
-  blocked: { icon: "✕", color: C.red },
-  active: { icon: "●", color: C.green },
-  queued: { icon: "○", color: C.muted },
-  done: { icon: "✓", color: C.green },
+type Shown = "you" | "stuck" | "blocked" | "active" | "queued" | "done"
+const SHOWN_ORDER: Record<Shown, number> = { you: 0, stuck: 1, blocked: 2, active: 3, queued: 4, done: 5 }
+const SHOWN: Record<Shown, { icon: string; color: string; label: string }> = {
+  you: { icon: "◆", color: C.pink, label: "needs you" },
+  stuck: { label: "stuck", icon: "▲", color: C.amber },
+  blocked: { label: "blocked", icon: "✕", color: C.red },
+  active: { label: "active", icon: "●", color: C.green },
+  queued: { label: "queued", icon: "○", color: C.muted },
+  done: { label: "done", icon: "✓", color: C.green },
 }
 const STEP: Record<StepStatus, { icon: string; style: StyleInput }> = {
   done: { icon: "✓", style: fg(C.green) },
   doing: { icon: "▸", style: fg(C.amber, { bold: true }) },
+  you: { icon: "◆", style: fg(C.pink, { bold: true }) },
   todo: { icon: "○", style: fg(C.faint) },
   blocked: { icon: "✕", style: fg(C.red, { bold: true }) },
 }
@@ -66,7 +69,7 @@ type Row =
   | { kind: "gap" }
   | { kind: "agent"; name: string; tasks: Task[] }
   | { kind: "group"; name: string; tasks: Task[] }
-  | { kind: "task"; task: Task; depth: number }
+  | { kind: "task"; task: Task; depth: number; number: number }
 
 interface Editing {
   kind: "title" | "agent"
@@ -101,7 +104,9 @@ function ago(iso: string): string {
 }
 
 function shown(task: Task): Shown {
-  if (task.status !== "active") return task.status
+  if (task.status === "done") return "done"
+  if (task.steps.some((step) => step.status === "you")) return "you"
+  if (task.status === "blocked") return "blocked"
   if (task.steps.every((step) => step.status === "todo")) return "queued"
   const quiet = Date.now() - Date.parse(task.updated) > STUCK_AFTER_MS
   return quiet && live.get(task.origin.session)?.status !== "working" ? "stuck" : "active"
@@ -145,32 +150,37 @@ function readLive(sessions: string[]): Map<string, Live> {
 }
 
 const rank = (group: Task[]) => Math.min(...group.map((task) => SHOWN_ORDER[shown(task)]))
-const byShown = (a: Task, b: Task) =>
-  SHOWN_ORDER[shown(a)] - SHOWN_ORDER[shown(b)] || a.priority.localeCompare(b.priority) || b.updated.localeCompare(a.updated)
+/** Tasks in the order they were created, which is the order they are meant to be done. */
+const inOrder = (a: Task, b: Task) => a.created.localeCompare(b.created)
 
 /** Tasks bucketed by a key, the buckets that need attention first. */
 function bucket(items: Task[], key: (task: Task) => string): [string, Task[]][] {
   const buckets = new Map<string, Task[]>()
   for (const task of items) buckets.set(key(task), [...(buckets.get(key(task)) ?? []), task])
-  return [...buckets.entries()].sort(([a, ta], [b, tb]) => rank(ta) - rank(tb) || a.localeCompare(b))
+  return [...buckets.entries()]
 }
 
+/** Agents that need attention first; groups in the order their first task was created. */
+const byAttention = ([a, ta]: [string, Task[]], [b, tb]: [string, Task[]]) => rank(ta) - rank(tb) || a.localeCompare(b)
+const firstCreated = (group: Task[]) => group.map((task) => task.created).sort()[0]
+const byCreation = ([, ta]: [string, Task[]], [, tb]: [string, Task[]]) => firstCreated(ta).localeCompare(firstCreated(tb))
+
 function rows(): Row[] {
-  return bucket(tasks, (task) => agentName(task.origin.session)).flatMap(([name, own], index): Row[] => [
+  return bucket(tasks, (task) => agentName(task.origin.session)).sort(byAttention).flatMap(([name, own], index): Row[] => [
     ...(index > 0 ? [{ kind: "gap" } as const, { kind: "gap" } as const] : []),
     { kind: "agent", name, tasks: own },
     { kind: "gap" },
     ...own
       .filter((task) => !task.group)
-      .sort(byShown)
-      .map((task): Row => ({ kind: "task", task, depth: 1 })),
+      .sort(inOrder)
+      .map((task, index): Row => ({ kind: "task", task, depth: 1, number: index + 1 })),
     ...bucket(
       own.filter((task) => task.group),
       (task) => task.group,
-    ).flatMap(([group, grouped], at): Row[] => [
+    ).sort(byCreation).flatMap(([group, grouped], at): Row[] => [
       ...(at > 0 || own.some((task) => !task.group) ? [{ kind: "gap" } as const] : []),
       { kind: "group", name: group, tasks: grouped },
-      ...grouped.sort(byShown).map((task): Row => ({ kind: "task", task, depth: 2 })),
+      ...grouped.sort(inOrder).map((task, index): Row => ({ kind: "task", task, depth: 2, number: index + 1 })),
     ]),
   ])
 }
@@ -194,7 +204,7 @@ function drawProgress(frame: Frame, x: number, y: number, width: number, value: 
   return text(frame, at, y, "━".repeat(width - filled), { fg: C.rule, bg })
 }
 
-function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task, depth: number): void {
+function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task, depth: number, number: number): void {
   const selected = task.id === highlighted
   const bg = selected ? C.raised : undefined
   if (selected) {
@@ -206,8 +216,9 @@ function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task, depth: num
   const right = area.x + area.columns - PAD
   const tagX = tag ? right - tag.length : right
   const x = area.x + PAD + INDENT * depth
-  text(frame, x, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
-  text(frame, x + 2, y, truncate(task.title, tagX - x - 4), { fg: state === "done" ? C.faint : C.text, bg, bold: selected })
+  text(frame, x, y, `${number}`.padStart(2), { fg: C.faint, bg })
+  text(frame, x + 3, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
+  text(frame, x + 5, y, truncate(task.title, tagX - x - 7), { fg: state === "done" ? C.faint : C.text, bg, bold: selected })
   if (tag) text(frame, tagX, y, tag, { fg: tagColor, bg, bold: task.priority === "p0" })
 }
 
@@ -219,7 +230,7 @@ function drawList(frame: Frame, area: Rect): void {
   all.slice(offset, offset + area.rows).forEach((row, index) => {
     const y = area.y + index
     if (row.kind === "gap") return
-    if (row.kind === "task") return drawTaskRow(frame, area, y, row.task, row.depth)
+    if (row.kind === "task") return drawTaskRow(frame, area, y, row.task, row.depth, row.number)
     const open = row.tasks.filter((task) => task.status !== "done").length
     let x = area.x + PAD
     if (row.kind === "agent") {
@@ -255,7 +266,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   for (const part of wrap(task.title, area.columns).slice(0, 2)) line((x) => text(frame, x, y, part, fg(C.text, { bold: true }), area))
   y++
   const state = shown(task)
-  field("Status", `${iconOf(frame, state)} ${state}`, fg(SHOWN[state].color, { bold: true }))
+  field("Status", `${iconOf(frame, state)} ${SHOWN[state].label}`, fg(SHOWN[state].color, { bold: true }))
   field("Agent", agentName(task.origin.session), fg(C.blue, { bold: true }))
   if (task.group) field("Group", task.group, fg(C.text))
   field("Priority", PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
@@ -272,28 +283,24 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
 
   heading("Steps")
   y++
-  for (const step of task.steps) {
+  task.steps.forEach((step, number) => {
     const { icon, style } = STEP[step.status]
     const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
-    wrap(step.text, area.columns - 2).forEach((part, index) =>
+    const indent = STEP_INDENT
+    wrap(step.text, area.columns - indent).forEach((part, index) =>
       line((x) => {
-        if (index === 0) text(frame, x, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
-        text(frame, x + 2, y, part, textStyle, area)
+        if (index === 0) {
+          text(frame, x, y, `${number + 1}`.padStart(2), fg(C.faint))
+          text(frame, x + 3, y, step.status === "doing" ? iconOf(frame, "active") : icon, style)
+        }
+        text(frame, x + indent, y, part, textStyle, area)
       }),
     )
-    if (step.note) wrap(`↳ ${step.note}`, area.columns - 2).forEach((part) => line((x) => text(frame, x + 2, y, part, fg(C.faint), area)))
-  }
-  y++
-
-  heading("Activity")
-  y++
-  for (const entry of task.log.slice(-LOG_LINES).reverse()) {
-    line((x) => {
-      text(frame, x, y, `${ago(entry.at)} ago`, fg(C.faint))
-      const at = text(frame, x + LABEL_WIDTH, y, entry.text, fg(C.muted), area)
-      if (entry.by && entry.by !== task.origin.session) text(frame, at + 2, y, agentName(entry.by), fg(C.blue), area)
-    })
-  }
+    if (!step.note) return
+    const note = step.status === "you" ? `needs you: ${step.note}` : `↳ ${step.note}`
+    const noteStyle = step.status === "you" ? fg(C.pink) : fg(C.faint)
+    wrap(note, area.columns - indent).forEach((part) => line((x) => text(frame, x + indent, y, part, noteStyle, area)))
+  })
 }
 
 function drawHeader(frame: Frame, area: Rect): void {
@@ -303,7 +310,7 @@ function drawHeader(frame: Frame, area: Rect): void {
     const count = tasks.filter((task) => shown(task) === state).length
     if (count === 0) continue
     x = text(frame, x, area.y, `${SHOWN[state].icon} `, fg(SHOWN[state].color))
-    x = text(frame, x, area.y, `${count} ${state}`, fg(C.muted)) + 3
+    x = text(frame, x, area.y, `${count} ${SHOWN[state].label}`, fg(C.muted)) + 3
   }
 }
 

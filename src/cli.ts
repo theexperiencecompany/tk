@@ -21,7 +21,8 @@ const USAGE = `tk tracks long tasks step by step. Every command names the task b
   tk start <id> "<title>" ["<step>" ...] [--group <g>] [--priority p0-p3]
                                            create a task with its steps
   tk add <id> "<step>" [...]               add steps to the end
-  tk step <id> <n> <todo|doing|done|blocked> ["<note>"]
+  tk step <id> <n> <todo|doing|you|done|blocked> ["<note>"]
+                                           "you" means the step needs the user; the note says what
   tk note <id> "<text>"                    log progress without changing a step
   tk block <id> "<reason>"                 the task is stuck on something
   tk done <id> ["<note>"]                  the task is finished
@@ -35,13 +36,14 @@ const USAGE = `tk tracks long tasks step by step. Every command names the task b
   tk ui                                    open the live viewer
 
 Writing tasks: a title says the outcome in plain words (under 50 chars). Steps are
-3 to 6 milestones a person would recognise, not files, commands or code. Notes are
-one short phrase of what changed or was found.
+3 to 6 milestones, in the order they happen, a person would recognise, not files, commands or code. Notes are
+one short phrase of what changed or was found. Create tasks in the order
+they should be done; the viewer numbers them that way.
 
 ids: lowercase letters, digits, "-", "_" or ".", e.g. gaia-hil-replies.
 Marking a step "doing" makes a blocked task active again.`
 
-const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", done: "[x]", blocked: "[!]" }
+const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", you: "[?]", done: "[x]", blocked: "[!]" }
 
 function render(task: Task): string {
   const done = task.steps.filter((step) => step.status === "done").length

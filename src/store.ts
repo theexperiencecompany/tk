@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { type Origin, currentOrigin } from "./origin.ts"
 
-export const STEP_STATUSES = ["todo", "doing", "done", "blocked"] as const
+export const STEP_STATUSES = ["todo", "doing", "you", "done", "blocked"] as const
 export type StepStatus = (typeof STEP_STATUSES)[number]
 export type TaskStatus = "active" | "blocked" | "done"
 export const PRIORITIES = ["p0", "p1", "p2", "p3"] as const
