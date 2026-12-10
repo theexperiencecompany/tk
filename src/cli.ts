@@ -45,8 +45,6 @@ function render(task: Task): string {
   task.steps.forEach((step, index) => {
     lines.push(`  ${index + 1}. ${MARK[step.status]} ${step.text}${step.note ? `  (${step.note})` : ""}`)
   })
-  const o = task.origin
-  lines.push(`  by ${o.harness} in ${o.host}${o.workspace ? ` (${o.workspace})` : ""}  ${o.repo}@${o.branch}`)
   const last = task.log.at(-1)
   if (last) lines.push(`  last: ${last.text}  ${last.at}`)
   return lines.join("\n")

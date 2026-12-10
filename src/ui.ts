@@ -54,10 +54,6 @@ const PRIORITY: Record<Priority, { label: string; color: string; tag: string }> 
 interface Live {
   title: string
   status: string
-  model: string
-  context: number | null
-  cost: number | null
-  lastMessage: string
 }
 
 type Row =
@@ -113,8 +109,7 @@ function readLive(sessions: string[]): Map<string, Live> {
   const db = new DatabaseSync(CONDUCTOR_DB, { readOnly: true })
   try {
     const query = db.prepare(
-      `select id, title, status, model, context_used_percent as context, estimated_cost_usd as cost, last_message_at as lastMessage
-       from sessions where id in (${sessions.map(() => "?").join(",")})`,
+      `select id, title, status from sessions where id in (${sessions.map(() => "?").join(",")})`,
     )
     for (const row of query.all(...sessions) as unknown as (Live & { id: string })[]) found.set(row.id, row)
   } finally {
@@ -246,30 +241,10 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   field("Status", `${SHOWN[state].icon} ${state}`, fg(SHOWN[state].color, { bold: true }))
   field("Priority", PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
   field("Group", task.group || NO_GROUP)
+  field("Agent", agentName(task.origin.session), fg(C.blue))
   field("Added", `${ago(task.created)} ago`)
   field("Updated", `${ago(task.updated)} ago`)
   field("Id", task.id, fg(C.faint))
-  y++
-
-  const o = task.origin
-  const session = live.get(o.session)
-  heading("Agent", names[o.session] ? "r to rename" : "r to name")
-  field("Name", agentName(o.session), fg(C.blue, { bold: true }))
-  if (session) {
-    const working = session.status === "working"
-    field("Chat", `${working ? "●" : "○"} ${session.status} · ${ago(session.lastMessage)} ago`, fg(working ? C.green : C.muted))
-    field("Model", `${session.model}${session.cost === null ? "" : ` · $${session.cost.toFixed(2)}`}`)
-    if (session.context !== null) {
-      const context = session.context
-      line((x) => {
-        text(frame, x, y, "Context", fg(C.faint))
-        const end = drawProgress(frame, x + LABEL_WIDTH, y, 16, context / 100, context > 80 ? C.amber : C.blue)
-        text(frame, end + 1, y, `${Math.round(context)}%`, fg(C.muted))
-      })
-    }
-  }
-  field("Where", [o.harness, o.host, o.workspace].filter(Boolean).join(" · "))
-  field("Branch", `${o.repo}@${o.branch}`)
   y++
 
   const done = task.steps.filter((step) => step.status === "done").length
@@ -292,7 +267,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
     line((x) => {
       text(frame, x, y, `${ago(entry.at)} ago`, fg(C.faint))
       const at = text(frame, x + LABEL_WIDTH, y, entry.text, fg(C.muted), area)
-      if (entry.by && entry.by !== o.session) text(frame, at + 2, y, agentName(entry.by), fg(C.blue), area)
+      if (entry.by && entry.by !== task.origin.session) text(frame, at + 2, y, agentName(entry.by), fg(C.blue), area)
     })
   }
 }
@@ -315,7 +290,7 @@ function drawFooter(frame: Frame, area: Rect): void {
   }
   const hints: [string, string][] = [
     ["↑↓", "move"],
-    ["r", "rename agent"],
+    ["r", "name agent"],
     ["e", "edit title"],
     ["q", "quit"],
   ]
