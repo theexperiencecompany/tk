@@ -15,6 +15,7 @@ const LOG_LINES = 10
 const PAD = 2
 const LABEL_WIDTH = 10
 const LIST_MAX = 60
+const INDENT = 2
 
 const C = {
   text: "#ededed",
@@ -58,10 +59,12 @@ interface Live {
   status: string
 }
 
+/** List lines: agents at the top level, their groups indented under them, tasks under those. */
 type Row =
   | { kind: "gap" }
+  | { kind: "agent"; name: string; tasks: Task[] }
   | { kind: "group"; name: string; tasks: Task[] }
-  | { kind: "task"; task: Task }
+  | { kind: "task"; task: Task; depth: number }
 
 interface Editing {
   kind: "title" | "agent"
@@ -116,27 +119,33 @@ function readLive(sessions: string[]): Map<string, Live> {
   return new Map(rows.filter((row) => row.title).map((row) => [row.id, row]))
 }
 
+const rank = (group: Task[]) => Math.min(...group.map((task) => SHOWN_ORDER[shown(task)]))
+const byShown = (a: Task, b: Task) =>
+  SHOWN_ORDER[shown(a)] - SHOWN_ORDER[shown(b)] || a.priority.localeCompare(b.priority) || b.updated.localeCompare(a.updated)
+
+/** Tasks bucketed by a key, the buckets that need attention first. */
+function bucket(items: Task[], key: (task: Task) => string): [string, Task[]][] {
+  const buckets = new Map<string, Task[]>()
+  for (const task of items) buckets.set(key(task), [...(buckets.get(key(task)) ?? []), task])
+  return [...buckets.entries()].sort(([a, ta], [b, tb]) => rank(ta) - rank(tb) || a.localeCompare(b))
+}
+
 function rows(): Row[] {
-  const groups = new Map<string, Task[]>()
-  for (const task of tasks) {
-    const name = agentName(task.origin.session)
-    groups.set(name, [...(groups.get(name) ?? []), task])
-  }
-  const rank = (group: Task[]) => Math.min(...group.map((task) => SHOWN_ORDER[shown(task)]))
-  return [...groups.entries()]
-    .sort(([a, ga], [b, gb]) => rank(ga) - rank(gb) || a.localeCompare(b))
-    .flatMap(([name, group], index): Row[] => [
-      ...(index > 0 ? [{ kind: "gap" } as const] : []),
-      { kind: "group", name, tasks: group },
-      ...group
-        .sort(
-          (a, b) =>
-            SHOWN_ORDER[shown(a)] - SHOWN_ORDER[shown(b)] ||
-            a.priority.localeCompare(b.priority) ||
-            b.updated.localeCompare(a.updated),
-        )
-        .map((task): Row => ({ kind: "task", task })),
-    ])
+  return bucket(tasks, (task) => agentName(task.origin.session)).flatMap(([name, own], index): Row[] => [
+    ...(index > 0 ? [{ kind: "gap" } as const] : []),
+    { kind: "agent", name, tasks: own },
+    ...own
+      .filter((task) => !task.group)
+      .sort(byShown)
+      .map((task): Row => ({ kind: "task", task, depth: 1 })),
+    ...bucket(
+      own.filter((task) => task.group),
+      (task) => task.group,
+    ).flatMap(([group, grouped]): Row[] => [
+      { kind: "group", name: group, tasks: grouped },
+      ...grouped.sort(byShown).map((task): Row => ({ kind: "task", task, depth: 2 })),
+    ]),
+  ])
 }
 
 function taskIds(all: Row[]): string[] {
@@ -158,7 +167,7 @@ function drawProgress(frame: Frame, x: number, y: number, width: number, value: 
   return text(frame, at, y, "━".repeat(width - filled), { fg: C.rule, bg })
 }
 
-function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task): void {
+function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task, depth: number): void {
   const selected = task.id === highlighted
   const bg = selected ? C.raised : undefined
   if (selected) {
@@ -166,25 +175,13 @@ function drawTaskRow(frame: Frame, area: Rect, y: number, task: Task): void {
     text(frame, area.x, y, "▎", { fg: C.blue, bg })
   }
   const state = shown(task)
-  const color = SHOWN[state].color
-  const done = task.steps.filter((step) => step.status === "done").length
-  const total = task.steps.length
-  const right = area.x + area.columns - PAD
-  const age = ago(task.created).padStart(3)
-  const count = `${done}/${total}`.padStart(5)
-  const meterWidth = area.columns >= 56 ? 8 : 0
-  const ageX = right - age.length
-  const countX = ageX - 2 - count.length
-  const meterX = countX - (meterWidth ? meterWidth + 1 : 0)
   const { tag, color: tagColor } = PRIORITY[task.priority]
-  const tagX = tag ? meterX - 2 - tag.length : meterX
-  text(frame, area.x + PAD, y, SHOWN[state].icon, { fg: color, bg })
-  const title = area.x + PAD + 2
-  text(frame, title, y, truncate(task.title, tagX - title - 2), { fg: state === "done" ? C.faint : C.text, bg, bold: selected })
+  const right = area.x + area.columns - PAD
+  const tagX = tag ? right - tag.length : right
+  const x = area.x + PAD + INDENT * depth
+  text(frame, x, y, SHOWN[state].icon, { fg: SHOWN[state].color, bg })
+  text(frame, x + 2, y, truncate(task.title, tagX - x - 4), { fg: state === "done" ? C.faint : C.text, bg, bold: selected })
   if (tag) text(frame, tagX, y, tag, { fg: tagColor, bg, bold: task.priority === "p0" })
-  if (meterWidth) drawProgress(frame, meterX, y, meterWidth, total ? done / total : 0, color, bg)
-  text(frame, countX, y, count, { fg: color, bg })
-  text(frame, ageX, y, age, { fg: C.faint, bg })
 }
 
 function drawList(frame: Frame, area: Rect): void {
@@ -195,13 +192,13 @@ function drawList(frame: Frame, area: Rect): void {
   all.slice(offset, offset + area.rows).forEach((row, index) => {
     const y = area.y + index
     if (row.kind === "gap") return
-    if (row.kind === "group") {
-      const x = text(frame, area.x + PAD, y, row.name, fg(C.blue, { bold: true }), area)
-      const open = row.tasks.filter((task) => task.status !== "done").length
-      text(frame, x + 2, y, `${open} open${open < row.tasks.length ? ` · ${row.tasks.length - open} done` : ""}`, fg(C.faint), area)
-      return
-    }
-    drawTaskRow(frame, area, y, row.task)
+    if (row.kind === "task") return drawTaskRow(frame, area, y, row.task, row.depth)
+    const open = row.tasks.filter((task) => task.status !== "done").length
+    const x =
+      row.kind === "agent"
+        ? text(frame, area.x + PAD, y, row.name, fg(C.blue, { bold: true }), area)
+        : text(frame, area.x + PAD + INDENT, y, row.name, fg(C.text, { bold: true }), area)
+    text(frame, x + 2, y, `${open}`, fg(C.faint), area)
   })
 }
 
@@ -229,14 +226,20 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
   const state = shown(task)
   field("Status", `${SHOWN[state].icon} ${state}`, fg(SHOWN[state].color, { bold: true }))
   field("Agent", agentName(task.origin.session), fg(C.blue, { bold: true }))
+  if (task.group) field("Group", task.group, fg(C.text))
   field("Priority", PRIORITY[task.priority].label, fg(PRIORITY[task.priority].color))
+  const done = task.steps.filter((step) => step.status === "done").length
+  line((x) => {
+    text(frame, x, y, "Progress", fg(C.faint))
+    const end = drawProgress(frame, x + LABEL_WIDTH, y, 16, task.steps.length ? done / task.steps.length : 0, SHOWN[state].color)
+    text(frame, end + 1, y, `${done}/${task.steps.length}`, fg(SHOWN[state].color))
+  })
   field("Added", `${ago(task.created)} ago`)
   field("Updated", `${ago(task.updated)} ago`)
   field("Id", task.id, fg(C.faint))
   y++
 
-  const done = task.steps.filter((step) => step.status === "done").length
-  heading("Steps", `${done} of ${task.steps.length}`)
+  heading("Steps")
   for (const step of task.steps) {
     const { icon, style } = STEP[step.status]
     const textStyle = step.status === "todo" ? fg(C.muted) : step.status === "done" ? fg(C.text) : style
@@ -246,7 +249,7 @@ function drawDetail(frame: Frame, area: Rect, task: Task): void {
         text(frame, x + 2, y, part, textStyle, area)
       }),
     )
-    if (step.note) wrap(step.note, area.columns - 2).forEach((part) => line((x) => text(frame, x + 2, y, part, fg(C.faint), area)))
+    if (step.note) wrap(`↳ ${step.note}`, area.columns - 2).forEach((part) => line((x) => text(frame, x + 2, y, part, fg(C.faint), area)))
   }
   y++
 

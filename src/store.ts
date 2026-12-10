@@ -26,6 +26,7 @@ export interface Task {
   id: string
   title: string
   status: TaskStatus
+  group: string
   priority: Priority
   origin: Origin
   created: string
@@ -53,6 +54,7 @@ export function checkId(id: string | undefined, what = "id"): string {
 function readFile(id: string): Task | null {
   try {
     const task = JSON.parse(readFileSync(pathOf(id), "utf8")) as Task
+    task.group ??= ""
     task.priority ??= DEFAULT_PRIORITY
     return task
   } catch (error) {
@@ -142,6 +144,7 @@ export function checkPriority(value: string | undefined): Priority {
 }
 
 export interface NewTask {
+  group: string
   priority: Priority
 }
 
@@ -156,6 +159,7 @@ export function create(id: string, title: string, steps: string[], options: NewT
       id,
       title: title.trim(),
       status: "active",
+      group: options.group,
       priority: options.priority,
       origin,
       created: at,

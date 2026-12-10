@@ -17,13 +17,14 @@ import {
 
 const USAGE = `tk tracks long tasks step by step. Every command names the task by its id.
 
-  tk start <id> "<title>" ["<step>" ...] [--priority p0-p3]
+  tk start <id> "<title>" ["<step>" ...] [--group <g>] [--priority p0-p3]
                                            create a task with its steps
   tk add <id> "<step>" [...]               add steps to the end
   tk step <id> <n> <todo|doing|done|blocked> ["<note>"]
   tk note <id> "<text>"                    log progress without changing a step
   tk block <id> "<reason>"                 the task is stuck on something
   tk done <id> ["<note>"]                  the task is finished
+  tk group <id> <group>                    move a task into a group
   tk priority <id> <p0|p1|p2|p3>           p0 is most urgent; p2 is the default
   tk rename <id> "<title>"                 change a task's title
   tk agent <id> "<name>"                   name the agent that owns a task ("" clears it)
@@ -39,7 +40,8 @@ const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", done: "[x]
 
 function render(task: Task): string {
   const done = task.steps.filter((step) => step.status === "done").length
-  const lines = [`${task.id}  ${task.priority}  ${task.status}  ${done}/${task.steps.length}  ${task.title}`]
+  const group = task.group ? `  [${task.group}]` : ""
+  const lines = [`${task.id}  ${task.priority}  ${task.status}  ${done}/${task.steps.length}  ${task.title}${group}`]
   task.steps.forEach((step, index) => {
     lines.push(`  ${index + 1}. ${MARK[step.status]} ${step.text}${step.note ? `  (${step.note})` : ""}`)
   })
@@ -53,16 +55,18 @@ function need(value: string | undefined, what: string): string {
   return value
 }
 
-/** Takes `--priority` (or -p) out of the arguments, wherever it is. */
-function flags(args: string[]): { positional: string[]; priority: string } {
+/** Takes `--group` and `--priority` (or -g / -p) out of the arguments, wherever they are. */
+function flags(args: string[]): { positional: string[]; group: string; priority: string } {
   const positional: string[] = []
+  let group = ""
   let priority = DEFAULT_PRIORITY as string
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    if (arg === "--priority" || arg === "-p") priority = checkPriority(args[++index])
+    if (arg === "--group" || arg === "-g") group = checkId(args[++index], "group")
+    else if (arg === "--priority" || arg === "-p") priority = checkPriority(args[++index])
     else positional.push(arg)
   }
-  return { positional, priority }
+  return { positional, group, priority }
 }
 
 function run(args: string[]): string | null {
@@ -72,9 +76,19 @@ function run(args: string[]): string | null {
     case "start":
       return render(
         create(need(id, "id"), need(rest[0], "title"), rest.slice(1), {
+          group: parsed.group,
           priority: checkPriority(parsed.priority),
         }),
       )
+    case "group": {
+      const group = checkId(rest[0], "group")
+      return render(
+        update(need(id, "id"), (task) => {
+          task.group = group
+          return `moved to group ${group}`
+        }),
+      )
+    }
     case "priority": {
       const priority = checkPriority(rest[0])
       return render(
