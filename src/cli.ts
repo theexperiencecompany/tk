@@ -11,6 +11,7 @@ import {
   get,
   move,
   newStep,
+  agentNames,
   nameAgent,
   now,
   list,
@@ -46,7 +47,7 @@ Change
   tk agent <id> "<name>"                   name the agent behind a task ("" clears it)
 
 Look
-  tk show <id>                             one task
+  tk show <id> [<n>]                       one task, where its work lives, and step n if given
   tk ls                                    every task
   tk ui                                    the live viewer (mouse: drag the divider, click, scroll)
   tk mcp                                   MCP server that lets an agent drive a running viewer
@@ -66,8 +67,9 @@ Writing tasks
          Shown in the details panel.
   Steps: under 50 chars, no files, commands or code. Notes: one short phrase.
   Order: tasks show in the order they were created; tk move fixes the flow.
-  Finish line: steps run to delivery, e.g. "Checks pass locally",
-         "PR open, CI green", "Ready to merge" (a human step when the user merges).
+  Finish line: once per PR, "Checks pass locally", "PR open, CI green",
+         "Ready to merge" (a human step). A PR shipping several asks gets its
+         own task holding these; the asks end with "Ships with <its id>".
   Agent names under 30 chars. Ids: lowercase letters, digits, "-", "_" or "."
 
 Example
@@ -80,17 +82,32 @@ Example
 
 const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", done: "[x]", blocked: "[!]" }
 
-function render(task: Task): string {
+function render(task: Task, focus?: number): string {
   const done = task.steps.filter((step) => step.status === "done").length
   const group = task.group ? `  [${task.group}]` : ""
   const lines = [`${task.id}  ${task.priority}  ${task.status}  ${done}/${task.steps.length}  ${task.title}${group}`]
   if (task.description) lines.push(`  ${task.description}`)
   task.steps.forEach((step, index) => {
-    lines.push(`  ${index + 1}. ${MARK[step.status]} ${step.text}${step.human ? " (for humans)" : ""}${step.note ? `  (${step.note})` : ""}`)
+    const mark = index + 1 === focus ? "->" : "  "
+    lines.push(`${mark}${index + 1}. ${MARK[step.status]} ${step.text}${step.human ? " (for humans)" : ""}${step.note ? `  (${step.note})` : ""}`)
   })
   const last = task.log.at(-1)
   if (last) lines.push(`  last: ${last.text}  ${last.at}`)
   return lines.join("\n")
+}
+
+/** Where the task's work lives, so another agent can pick it up. */
+function where(task: Task): string {
+  const { workspace, branch, cwd, session } = task.origin
+  const agent = agentNames()[session]
+  return [
+    agent && `  agent: ${agent}`,
+    workspace && `  workspace: ${workspace}`,
+    branch && `  branch: ${branch}`,
+    cwd && `  folder: ${cwd}`,
+  ]
+    .filter(Boolean)
+    .join("\n")
 }
 
 function need(value: string | undefined, what: string): string {
@@ -223,8 +240,12 @@ function run(args: string[]): string | null {
           return rest[0] ? `done: ${checkText(rest[0], "note")}` : "done"
         }),
       )
-    case "show":
-      return render(get(need(id, "id")))
+    case "show": {
+      const task = get(need(id, "id"))
+      if (!rest[0]) return `${render(task)}\n${where(task)}`
+      const focus = task.steps.indexOf(stepAt(task, rest[0])) + 1
+      return `${render(task, focus)}\n${where(task)}\nThe user is pointing you at step ${focus} (marked ->).`
+    }
     case "ls": {
       const tasks = list().sort((a, b) => b.updated.localeCompare(a.updated))
       return tasks.length ? tasks.map(render).join("\n\n") : "no tasks yet"

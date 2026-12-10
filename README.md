@@ -9,7 +9,7 @@ Agents log long work step by step with a small CLI. You keep `tk ui` open on a s
 ## How work is shaped
 
 - **Task**: one thing you asked for, in your words. Agents never invent tasks of their own.
-- **Steps**: the milestones that deliver it, in order. Any agent or subagent adds its part as steps (`tk add`), and each step shows who added it and when. A step a person does, not an agent (an approval, a login, a pick, a merge), is marked for humans (`tk human`, ◆ pink). It says who does it, not how urgent it is. Steps run to the finish line, not to "code written": checks, PR and CI, then "Ready to merge" (a human step).
+- **Steps**: the milestones that deliver it, in order. Any agent or subagent adds its part as steps (`tk add`), and each step shows who added it and when. A step a person does, not an agent (an approval, a login, a pick, a merge), is marked for humans (`tk human`, ◆ pink). It says who does it, not how urgent it is. Steps run to the finish line, not to "code written": checks, PR and CI, then "Ready to merge" (a human step), once per PR. A PR that ships several asks gets its own task for that.
 - **Group**: a theme several asks share, in plain words ("Quieter messages").
 
 tk refuses text that is too long to skim: titles and steps under 50 characters, descriptions under 160.
@@ -43,6 +43,7 @@ tk ui
 - `tab` switches between **By theme** (your asks under each group, with how far along each is) and **By agent** (each agent's work log: every step it took, under the ask it served).
 - `enter` folds a heading, or shows a task's details; `esc` toggles the details.
 - `r` renames whatever is selected: a task, a group, or the agent.
+- Click a task or a step (or press `c`) to copy `tk show <id> [<n>]`. Paste it to any agent: running it prints the task, the step, and the workspace, branch and folder its work lives in.
 - Drag the divider to resize the panels.
 
 Agents go by their tab name in Conductor or OpenCode until renamed. Tasks with no update for 20 minutes, whose chat is not working, show as stuck.

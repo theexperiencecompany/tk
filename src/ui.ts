@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import { existsSync, watch } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -103,6 +104,8 @@ let dragging = false
 /** Where the last frame drew the divider and each selectable line, for the mouse. */
 let dividerX = -1
 let lineKeys = new Map<number, string>()
+/** What a click on each line of the details panel copies: the tk command that shows that task or step. */
+let detailRefs = new Map<number, string>()
 let flash = { text: "", error: false, until: 0 }
 
 const UNGROUPED = "Ungrouped"
@@ -110,6 +113,8 @@ const agentKey = (session: string) => `agent:${session}`
 const groupKey = (group: string) => `group:${group}`
 /** A task can sit under several agents, so its key carries the heading it sits under. */
 const taskKey = (parent: string, id: string) => `${parent}>task:${id}`
+/** What to paste into any agent so it can read a task, or one of its steps, with tk. */
+const refOf = (task: Task, step?: Step) => `tk show ${task.id}${step ? ` ${task.steps.indexOf(step) + 1}` : ""}`
 
 /** A task's icon: a spinner while it is in progress, its fixed mark otherwise. Keeps frames coming while one spins. */
 function iconOf(frame: Frame, state: Shown): string {
@@ -332,12 +337,21 @@ function drawList(frame: Frame, area: Rect): void {
 
 function detailWriter(frame: Frame, area: Rect) {
   let y = area.y
+  let ref = ""
+  detailRefs = new Map()
   const line = (draw: (x: number) => void) => {
-    if (y < area.y + area.rows) draw(area.x)
+    if (y < area.y + area.rows) {
+      draw(area.x)
+      if (ref) detailRefs.set(y, ref)
+    }
     y++
   }
   return {
     line,
+    /** Lines drawn from here on copy this reference when clicked. */
+    refer: (value: string) => {
+      ref = value
+    },
     space: () => {
       y++
     },
@@ -350,6 +364,7 @@ function detailWriter(frame: Frame, area: Rect) {
 
 function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
   const out = detailWriter(frame, area)
+  out.refer(refOf(task))
   const state = shown(task)
   const done = task.steps.filter((step) => step.status === "done").length
   out.title(task.title)
@@ -380,7 +395,10 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
     text(frame, at, y, `added ${ago(task.created)} · updated ${ago(task.updated)}`, fg(C.faint), area)
   })
   out.space()
-  for (const step of task.steps) drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by)
+  for (const step of task.steps) {
+    out.refer(refOf(task, step))
+    drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by)
+  }
 }
 
 /** How a step sits: under its task with an arrow (in a heading's overview); brief drops who, when, and notes but a human step's. */
@@ -447,6 +465,7 @@ function drawGroupDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
   drawSummary(frame, out, row.tasks, (x) => x)
   for (const task of [...row.tasks].sort(inOrder)) {
     out.space()
+    out.refer(refOf(task))
     const state = shown(task)
     const done = task.steps.filter((step) => step.status === "done").length
     out.line((x) => {
@@ -455,7 +474,10 @@ function drawGroupDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
       text(frame, x + 2, out.y(), truncate(task.title, area.columns - count.length - 4), fg(state === "done" ? C.faint : C.text, { bold: true }))
       text(frame, x + area.columns - count.length, out.y(), count, fg(C.faint))
     })
-    for (const step of task.steps) drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by, { nested: true, brief: true })
+    for (const step of task.steps) {
+      out.refer(refOf(task, step))
+      drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by, { nested: true, brief: true })
+    }
   }
 }
 
@@ -469,8 +491,12 @@ function drawAgentDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
   const mine = (task: Task): Step[] => task.steps.filter((step) => step.by === row.session)
   for (const task of [...row.tasks].sort((a, b) => latest(b).localeCompare(latest(a)))) {
     out.space()
+    out.refer(refOf(task))
     out.line((x) => text(frame, x, out.y(), truncate(task.title, area.columns), fg(C.text, { bold: true })))
-    for (const step of mine(task)) drawStep(frame, out, area, step, "", { nested: true, brief: false })
+    for (const step of mine(task)) {
+      out.refer(refOf(task, step))
+      drawStep(frame, out, area, step, "", { nested: true, brief: false })
+    }
     if (!mine(task).length) out.line((x) => text(frame, x + STEP_INDENT, out.y(), "started this ask", fg(C.faint)))
   }
 }
@@ -514,6 +540,7 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
     ["↑↓", "move"],
     ...toggles,
     ["tab", mode === "themes" ? "by agent" : "by theme"],
+    ["click/c", "copy for an agent"],
     ["r", "rename"],
     ["q", "quit"],
   ]
@@ -664,13 +691,28 @@ function mouse(event: Mouse): boolean {
   else if (event.action === "press" && Math.abs(event.x - dividerX) <= 1) dragging = true
   else if (event.action === "drag" && dragging) listWidth = event.x
   else if (event.action === "release") dragging = false
-  else if (event.action === "press") {
+  else if (event.action === "press" && dividerX >= 0 && event.x > dividerX) {
+    const ref = detailRefs.get(event.y)
+    if (!ref) return false
+    copy(ref)
+  } else if (event.action === "press") {
     const key = lineKeys.get(event.y)
     if (!key) return false
+    const row = selectable(rows()).find((each) => each.key === key)
+    if (row?.kind === "task") copy(refOf(row.task))
     if (key === highlighted) enter()
     else highlighted = key
   } else return false
   return true
+}
+
+/** Puts a tk reference on the clipboard, to paste into any agent. */
+function copy(ref: string): void {
+  const result = spawnSync("pbcopy", { input: ref })
+  const failed = result.error ?? (result.status !== 0 ? new Error(`pbcopy exited ${result.status}`) : null)
+  flash = failed
+    ? { text: `Couldn't copy: ${failed.message}`, error: true, until: Date.now() + FLASH_MS }
+    : { text: `Copied "${ref}". Paste it to any agent`, error: false, until: Date.now() + FLASH_MS }
 }
 
 export function keys(key: { name: string; text?: string; mouse?: Mouse }, stop: () => void): boolean {
@@ -681,6 +723,10 @@ export function keys(key: { name: string; text?: string; mouse?: Mouse }, stop: 
   else if (name === "down" || name === "j") move(1)
   else if (name === "up" || name === "k") move(-1)
   else if (name === "r") startRename()
+  else if (name === "c") {
+    const row = selected()
+    if (row?.kind === "task") copy(refOf(row.task))
+  }
   else if (name === "enter") enter()
   else if (name === "escape") detailOpen = !detailOpen
   else if (name === "tab") mode = mode === "themes" ? "agents" : "themes"
