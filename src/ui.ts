@@ -132,10 +132,10 @@ function drawList(frame: Frame, area: Rect): void {
       text(frame, x, y, value, { ...(style as object), ...base }, area)
     let x = cell(area.x, selected ? "> " : "  ")
     x = cell(x, `${task.priority} `, priorityStyle(frame, task.priority))
-    const idWidth = Math.max(8, area.columns - 34)
+    const idWidth = Math.max(8, area.columns - 24)
     x = cell(x, truncate(task.id, idWidth).padEnd(idWidth + 1))
     x = cell(x, `${done}/${task.steps.length}`.padEnd(6))
-    x = cell(x, `added ${ago(task.created)}`.padEnd(11), frame.theme.muted)
+    x = cell(x, ago(task.created).padStart(4).padEnd(5), frame.theme.muted)
     cell(x, state, shownStyle(frame, state))
   })
 }
@@ -178,12 +178,12 @@ export function view(frame: Frame): void {
   if (tasks.length === 0) {
     text(frame, 1, body.y + 1, `No tasks yet. Agents add them with \`tk start <id> "<title>" "<step>" ...\`.`, frame.theme.muted)
   } else {
-    const [left, right] = split(body, "columns", [Math.min(64, Math.floor(body.columns * 0.45)), -1], 2)
+    const [left, right] = split(body, "columns", [Math.min(64, Math.max(44, Math.floor(body.columns * 0.5))), -1], 2)
     drawList(frame, left)
     const task = tasks.find((candidate) => candidate.id === highlighted)
     if (task) drawDetail(frame, right, task)
   }
-  text(frame, 1, footer.y, `up/down or j/k to move · q to quit · p0 red, p1 yellow, p3 dim   ${DIR}`, frame.theme.muted)
+  text(frame, 1, footer.y, `j/k move · q quit · age = time since added · p0 red, p1 yellow, p3 dim   ${DIR}`, frame.theme.muted)
 }
 
 function move(by: number): void {
