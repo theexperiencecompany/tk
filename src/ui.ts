@@ -404,12 +404,17 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
     text(frame, area.x + PAD, area.y, `${flash.error ? "✕" : "✓"} ${flash.text}`, fg(flash.error ? C.red : C.green), area)
     return
   }
-  const enter: [string, string] =
-    row && row.kind !== "task" ? ["enter", collapsed.has(row.key) ? "expand" : "collapse"] : ["enter", detailOpen ? "hide details" : "show details"]
+  const details = detailOpen ? "hide details" : "show details"
+  const toggles: [string, string][] =
+    row && row.kind !== "task"
+      ? [
+          ["enter", collapsed.has(row.key) ? "expand" : "collapse"],
+          ["esc", details],
+        ]
+      : [["enter/esc", details]]
   const hints: [string, string][] = [
     ["↑↓", "move"],
-    enter,
-    ["esc", detailOpen ? "hide details" : "show details"],
+    ...toggles,
     ["r", "rename"],
     ["q", "quit"],
   ]
