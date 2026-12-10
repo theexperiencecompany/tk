@@ -16,32 +16,46 @@ import {
   update,
 } from "./store.ts"
 
-const USAGE = `tk tracks long tasks step by step. Every command names the task by its id.
+const USAGE = `tk: track long tasks step by step, watched live in \`tk ui\`.
 
-  tk start <id> "<title>" ["<step>" ...] [--group <g>] [--priority p0-p3]
-                                           create a task with its steps
+Start and plan
+  tk start <id> "<title>" ["<step>" ...]   create a task with its steps, in order
+      -g, --group <group>                  put it in a group, e.g. wave-1
+      -p, --priority <p0|p1|p2|p3>         p0 urgent, p1 high, p2 normal (default), p3 low
   tk add <id> "<step>" [...]               add steps to the end
-  tk step <id> <n> <todo|doing|you|done|blocked> ["<note>"]
-                                           "you" means the step needs the user; the note says what
+
+Progress
+  tk step <id> <n> doing                   start step n
+  tk step <id> <n> done ["<note>"]         finish step n, with what changed
+  tk step <id> <n> you "<what you need>"   step n needs the user
+  tk step <id> <n> todo|blocked            reset or block one step
   tk note <id> "<text>"                    log progress without changing a step
-  tk block <id> "<reason>"                 the task is stuck on something
+  tk block <id> "<reason>"                 the whole task is stuck
   tk done <id> ["<note>"]                  the task is finished
-  tk group <id> <group>                    move a task into a group
-  tk priority <id> <p0|p1|p2|p3>           p0 is most urgent; p2 is the default
-  tk rename <id> "<title>"                 change a task's title
-  tk agent <id> "<name>"                   name the agent that owns a task ("" clears it)
-  tk show <id>                             print one task
-  tk ls                                    list every task
+
+Change
+  tk rename <id> "<title>"                 new title
+  tk group <id> <group>                    move to another group
+  tk priority <id> <p0|p1|p2|p3>           new priority
+  tk agent <id> "<name>"                   name the agent behind a task ("" clears it)
+
+Look
+  tk show <id>                             one task
+  tk ls                                    every task
+  tk ui                                    the live viewer
   tk rm <id>                               delete a task
-  tk ui                                    open the live viewer
 
-Writing tasks: a title says the outcome in plain words (under 50 chars). Steps are
-3 to 6 milestones, in the order they happen, a person would recognise, not files, commands or code. Notes are
-one short phrase of what changed or was found. Create tasks in the order
-they should be done; the viewer numbers them that way.
+Writing tasks
+  Title: the outcome in plain words, under 50 chars.
+  Steps: 3 to 6 milestones in order, under 50 chars, no files, commands or code.
+  Notes: one short phrase. Create tasks in the order they should be done.
+  Ids: lowercase letters, digits, "-", "_" or "."
 
-ids: lowercase letters, digits, "-", "_" or ".", e.g. gaia-hil-replies.
-Marking a step "doing" makes a blocked task active again.`
+Example
+  tk start gaia-signins "Keep app sign-ins alive" "Spot expired sign-ins" "Renew them on time" -g wave-1 -p p1
+  tk step gaia-signins 1 doing
+  tk step gaia-signins 1 done "found 3 expired"
+  tk step gaia-signins 2 you "Approve the renewal schedule"`
 
 const MARK: Record<StepStatus, string> = { todo: "[ ]", doing: "[>]", you: "[?]", done: "[x]", blocked: "[!]" }
 
@@ -184,6 +198,6 @@ try {
   else console.log(output)
 } catch (error) {
   if (!(error instanceof TkError)) throw error
-  console.error(`tk: ${error.message}\n\n${USAGE}`)
+  console.error(`tk: ${error.message}\n(tk --help lists every command)`)
   process.exit(1)
 }
