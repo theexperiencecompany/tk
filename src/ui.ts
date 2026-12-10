@@ -184,7 +184,6 @@ const byCreation = ([, ta]: [string, Task[]], [, tb]: [string, Task[]]) => first
 /** Tasks in order, each followed by the work agents took on under it, one level deeper. */
 function taskRows(own: Task[], depth: number): Row[] {
   return own.sort(inOrder).flatMap((task, index): Row[] => [
-    ...(index > 0 && depth > 0 && !task.parent ? [{ kind: "gap" } as const] : []),
     { kind: "task", key: taskKey(task.id), task, depth },
     ...taskRows(
       tasks.filter((child) => child.parent === task.id),
@@ -216,10 +215,11 @@ function rows(): Row[] {
         .sort(byCreation)
         .flatMap(([group, grouped], at): Row[] => {
           const key = groupKey(agent, group)
+          // A blank line before every group and after its heading; tasks inside sit together.
           return [
             ...(at > 0 || loose.length ? [{ kind: "gap" } as const] : []),
             { kind: "group", key, name: group, agent, tasks: grouped },
-            ...(collapsed.has(key) ? [] : taskRows(grouped, 2)),
+            ...(collapsed.has(key) ? [] : [{ kind: "gap" } as const, ...taskRows(grouped, 2)]),
           ]
         })
       return [...header, { kind: "gap" }, ...taskRows(loose, 1), ...groups]
@@ -269,6 +269,7 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
     const ageX = right - age.length
     const tagX = tag ? ageX - (age ? 2 : 0) - tag.length : ageX
     const x = area.x + PAD + INDENT * row.depth
+    if (task.parent) text(frame, x - INDENT, y, "└", { fg: C.faint, bg })
     text(frame, x, y, iconOf(frame, state), { fg: SHOWN[state].color, bg })
     text(frame, x + 2, y, truncate(task.title, tagX - x - 4), { fg: state === "done" ? C.faint : C.text, bg, bold: row.key === highlighted })
     if (tag) text(frame, tagX, y, tag, { fg: color, bg, bold: task.priority === "p0" })
@@ -383,6 +384,20 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
     const note = needsYou ? step.note : `↳ ${step.note}`
     wrap(note, area.columns - STEP_INDENT).forEach((part) => out.line((x) => text(frame, x + STEP_INDENT, out.y(), part, noteStyle, area)))
   })
+  const under = tasks.filter((child) => child.parent === task.id).sort(inOrder)
+  if (under.length === 0) return
+  out.space()
+  out.heading("Work under this task")
+  for (const child of under) {
+    const childState = shown(child)
+    out.line((x) => {
+      const y = out.y()
+      text(frame, x, y, iconOf(frame, childState), fg(SHOWN[childState].color))
+      const end = text(frame, x + 2, y, child.title, fg(childState === "done" ? C.faint : C.text), area)
+      const by = child.origin.session === task.origin.session ? "" : `${agentName(child.origin.session)} · `
+      text(frame, end + 2, y, `${by}${ago(child.created)}`, fg(C.faint), area)
+    })
+  }
 }
 
 /** An agent's or a group's summary: how its tasks stand, and the tasks themselves. */
