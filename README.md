@@ -4,7 +4,7 @@ A task tracker for coding agents, with a live terminal viewer for the person wat
 
 Agents log long work step by step with a small CLI. You keep `tk ui` open on a side monitor and see what each agent is doing, what is left, and which steps are for humans.
 
-![tk ui](docs/screenshot.png)
+![A tour of tk ui: moving through asks, folding a theme, a step finishing live, copying, renaming, and the By agent view](docs/demo.gif)
 
 ## How work is shaped
 
@@ -16,7 +16,13 @@ tk refuses text that is too long to skim: titles and steps under 50 characters, 
 
 ## Install
 
-Needs Node 24 or newer (tk runs its TypeScript directly).
+Needs Node 24 or newer.
+
+```sh
+npm install -g github:theexperiencecompany/tk
+```
+
+To work on tk itself, run it from a checkout instead:
 
 ```sh
 git clone https://github.com/theexperiencecompany/tk ~/Projects/tk
