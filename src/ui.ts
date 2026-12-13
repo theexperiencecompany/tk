@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { agentServer } from "tui/agent"
-import { Dialog, type Frame, Input, type Mouse, type Rect, ScrollArea, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
+import { Dialog, type Frame, Input, type Mouse, type Rect, ScrollArea, type StyleInput, center, paint, runApp, split, text as drawText, truncate, wrap } from "tui"
 import type { Origin } from "./origin.ts"
 import { DIR, PRIORITIES, type Priority, type Step, type StepStatus, type Task, TkError, agentNames, checkText, list, nameSession, remove, restore, update } from "./store.ts"
 
@@ -37,6 +37,12 @@ const C = {
   red: "#ff6166",
   pink: "#f472b6",
 } as const
+/** The background of the details line the keys are on, while it draws: text keeps it unless it brings its own. */
+let lineBg: string | undefined
+function text(frame: Frame, x: number, y: number, value: string, style: StyleInput = {}, clip?: Rect): number {
+  const own = style as { bg?: unknown }
+  return drawText(frame, x, y, value, lineBg && own.bg === undefined ? ({ ...own, bg: lineBg } as StyleInput) : style, clip)
+}
 const fg = (color: string, extra: StyleInput = {}): StyleInput => ({ fg: color, ...(extra as object) }) as StyleInput
 
 /** What a task looks like right now: its stored status, refined by its steps and its chat. */
@@ -123,6 +129,23 @@ const flipped = new Set<string>()
 const folded = (task: Task) => (task.status === "done") !== flipped.has(task.id)
 /** Which task a click on each line of the details panel folds or opens. */
 let detailFolds = new Map<number, string>()
+/** What ←/→ put the keys on: the list, or the lines of the details panel. */
+let focus: "list" | "detail" = "list"
+/** One thing in the details panel the keys can land on: an ask that folds, or a task or step to copy. */
+interface DetailItem {
+  key: string
+  start: number
+  end: number
+  ref: string
+  fold: string
+  /** The ask a step sits under, for ← to go back up to. */
+  parent: string
+}
+let detailItems: DetailItem[] = []
+let detailCursor = ""
+/** The details panel's scroll, and the row it belongs to: a new row starts at the top. */
+let detailOffset = 0
+let detailFor = ""
 
 const UNGROUPED = "Ungrouped"
 const ALL_KEY = "all"
@@ -363,23 +386,42 @@ function drawList(frame: Frame, area: Rect): void {
   })
 }
 
+const itemKey = (fold: string, ref: string) => (fold ? `fold:${fold}` : ref)
+
 /**
- * Writes the details panel's lines, or only counts them for the scroll area: `paint` false skips
+ * Writes the details panel's lines, or only counts them for the scroll area: `drawing` false skips
  * drawing, and `offset` is how many rows scrolled above the view.
  */
-function detailWriter(frame: Frame, area: Rect, offset = 0, paint = true) {
+function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
   let at = 0
   let ref = ""
   let fold = ""
+  let parent = ""
   const y = () => area.y + at - offset
-  if (paint) {
+  if (drawing) {
     detailRefs = new Map()
     detailFolds = new Map()
-  }
+  } else detailItems = []
   const line = (draw: (x: number) => void) => {
     const row = y()
-    if (paint && row >= area.y && row < area.y + area.rows) {
-      draw(area.x)
+    const key = itemKey(fold, ref)
+    if (!drawing && key) {
+      const last = detailItems.at(-1)
+      // A task's heading lines stay one item across the blank lines between them.
+      if (last?.key === key) last.end = at
+      else detailItems.push({ key, start: at, end: at, ref, fold, parent: fold ? "" : parent })
+    }
+    if (drawing && row >= area.y && row < area.y + area.rows) {
+      if (focus === "detail" && key && key === detailCursor) {
+        paint(frame, { x: area.x - 2, y: row, columns: area.columns + 2, rows: 1 }, { bg: C.raised })
+        text(frame, area.x - 2, row, "▎", { fg: C.blue, bg: C.raised })
+        lineBg = C.raised
+      }
+      try {
+        draw(area.x)
+      } finally {
+        lineBg = undefined
+      }
       if (fold) detailFolds.set(row, fold)
       else if (ref) detailRefs.set(row, ref)
     }
@@ -395,6 +437,7 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, paint = true) {
     /** Lines drawn from here on fold or open this task's steps when clicked, until the next refer. */
     folds: (id: string) => {
       fold = id
+      parent = itemKey(id, "")
     },
     space: () => {
       at++
@@ -612,6 +655,23 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
     text(frame, area.x + PAD, area.y, `${flash.error ? "✕" : "✓"} ${flash.text}`, fg(flash.error ? C.red : C.green), area)
     return
   }
+  if (focus === "detail") {
+    let x = area.x + PAD
+    const item = detailItems.find((each) => each.key === detailCursor)
+    const hints: [string, string][] = [
+      ["↑↓", "move"],
+      ["←→", "fold/open"],
+      ["enter", item?.fold ? "fold/open" : "copy"],
+      ["c", "copy"],
+      ["esc", "back to list"],
+      ["q", "quit"],
+    ]
+    for (const [key, label] of hints) {
+      x = text(frame, x, area.y, key, fg(C.text, { bold: true }))
+      x = text(frame, x + 1, area.y, label, fg(C.faint)) + 3
+    }
+    return
+  }
   const details = detailOpen ? "hide details" : "show details"
   const toggles: [string, string][] =
     row && row.kind !== "task" && row.kind !== "all"
@@ -619,7 +679,7 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
           ["enter", collapsed.has(row.key) ? "expand" : "collapse"],
           ["esc", details],
         ]
-      : [["enter/esc", details]]
+      : [["esc", details]]
   const edits: [string, string][] =
     row?.kind === "task"
       ? [["r", "rename"], ["e", "describe"], ["g", "group"], ["p", "priority"], ["x", row.task.status === "done" ? "reopen" : "done"], ["d", "delete"]]
@@ -629,9 +689,9 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
           ? [["r", "rename"]]
           : []
   const hints: [string, string][] = [
-    ["↑↓", "move"],
     ...toggles,
-    ["tab", mode === "themes" ? "by agent" : "by theme"],
+    ["tab", mode === "themes" ? "agents" : "themes"],
+    ...(detailOpen ? [["→", "details"] as [string, string]] : []),
     ...(row?.kind === "task" ? [["c", "copy"] as [string, string]] : []),
     ...edits,
     ...(row && row.kind !== "task" && detailOpen ? [["o", row.tasks.some((task) => !folded(task)) ? "fold all" : "open all"] as [string, string]] : []),
@@ -829,13 +889,36 @@ export function view(frame: Frame): void {
     if (row) {
       // The last column stays free for the bar, so the text doesn't reflow when it appears.
       const content = { ...area, columns: area.columns - 1 }
+      if (row.key !== detailFor) {
+        detailFor = row.key
+        detailOffset = 0
+        detailCursor = ""
+        focus = "list"
+      }
       const total = drawDetail(frame, content, row, 0, false)
+      const cursor = detailItems.find((item) => item.key === detailCursor)
+      if (focus === "detail" && !cursor) focus = "list"
+      if (focus === "detail" && cursor) {
+        // Keep the line the keys are on in view, with the line above it when it heads an ask.
+        if (cursor.start - 1 < detailOffset) detailOffset = Math.max(0, cursor.start - 1)
+        if (cursor.end >= detailOffset + content.rows) detailOffset = cursor.end + 1 - content.rows
+      }
       detailRect = right
       detailHover = over(right, frame.pointer)
       const bar = detailHover && total > content.rows
       ScrollArea.Root(
         frame,
-        { id: `detail:${row.key}`, label: "Details", total, scrollbar: bar, focusable: false },
+        {
+          id: `detail:${row.key}`,
+          label: "Details",
+          total,
+          scrollbar: bar,
+          focusable: false,
+          offset: detailOffset,
+          onOffsetChange: (value) => {
+            detailOffset = value
+          },
+        },
         (root) =>
           ScrollArea.Viewport(root, bar ? area : content, (viewport) => {
             drawDetail(frame, viewport.rect, row, viewport.api.offset())
@@ -918,21 +1001,52 @@ function mouse(event: Mouse): boolean {
   else if (event.action === "release") dragging = false
   else if (event.action === "press" && dividerX >= 0 && event.x > dividerX) {
     const fold = detailFolds.get(event.y)
-    if (fold) {
-      if (flipped.has(fold)) flipped.delete(fold)
-      else flipped.add(fold)
-      return true
-    }
     const ref = detailRefs.get(event.y)
-    if (!ref) return false
-    copy(ref)
+    if (!fold && !ref) return false
+    focus = "detail"
+    detailCursor = itemKey(fold ?? "", ref ?? "")
+    if (fold) toggleFold(fold)
+    else if (ref) copy(ref)
   } else if (event.action === "press") {
     const key = lineKeys.get(event.y)
     if (!key) return false
+    focus = "list"
     const row = selectable(rows()).find((each) => each.key === key)
     if (row?.kind === "task") copy(refOf(row.task))
     if (key === highlighted) enter()
     else highlighted = key
+  } else return false
+  return true
+}
+
+function toggleFold(id: string): void {
+  if (flipped.has(id)) flipped.delete(id)
+  else flipped.add(id)
+}
+
+/** Keys while the details panel has them: move, fold and open with ←/→, copy, and ← or esc back to the list. */
+function detailKeys(name: string | undefined): boolean {
+  const at = detailItems.findIndex((item) => item.key === detailCursor)
+  const item = detailItems[at]
+  if (!item) {
+    focus = "list"
+    return false
+  }
+  const open = item.fold !== "" && !folded(tasks.find((task) => task.id === item.fold) as Task)
+  if (name === "down" || name === "j") detailCursor = (detailItems[at + 1] ?? item).key
+  else if (name === "up" || name === "k") detailCursor = (detailItems[at - 1] ?? item).key
+  else if (name === "right" || name === "l") {
+    if (item.fold && !open) toggleFold(item.fold)
+  } else if (name === "left" || name === "h") {
+    if (open) toggleFold(item.fold)
+    else if (item.parent) detailCursor = item.parent
+    else focus = "list"
+  } else if (name === "escape") focus = "list"
+  else if (name === "enter" || name === "space" || name === " ") {
+    if (item.fold) toggleFold(item.fold)
+    else copy(item.ref)
+  } else if (name === "c") {
+    if (item.ref) copy(item.ref)
   } else return false
   return true
 }
@@ -950,7 +1064,12 @@ export function keys(key: { name: string; text?: string; ctrl?: boolean; alt?: b
   if (editing) return false
   if (key.name === "mouse" && key.mouse) return mouse(key.mouse)
   const name = key.name === "char" ? key.text : key.name
+  if (focus === "detail" && detailKeys(name)) return true
   if (name === "q") stop()
+  else if ((name === "right" || name === "l") && detailOpen && detailItems.length) {
+    focus = "detail"
+    if (!detailItems.some((item) => item.key === detailCursor)) detailCursor = detailItems[0].key
+  }
   else if (name === "down" || name === "j") move(1)
   else if (name === "up" || name === "k") move(-1)
   else if (name === "r") startEdit("name")
