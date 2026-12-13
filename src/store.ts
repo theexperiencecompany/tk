@@ -277,6 +277,27 @@ export function move(id: string, position: number): Task {
   return get(id)
 }
 
+/** Deletes step n from a task; returns it and where it sat, so it can be put back. */
+export function removeStep(id: string, number: string | undefined): { step: Step; index: number } {
+  let removed: { step: Step; index: number } | undefined
+  update(id, (task) => {
+    const step = stepAt(task, number)
+    const index = task.steps.indexOf(step)
+    task.steps.splice(index, 1)
+    removed = { step, index }
+    return `removed step ${index + 1}: ${step.text}`
+  })
+  return removed as { step: Step; index: number }
+}
+
+/** Puts a deleted step back where it was. */
+export function restoreStep(id: string, step: Step, index: number): Task {
+  return update(id, (task) => {
+    task.steps.splice(Math.min(index, task.steps.length), 0, step)
+    return `restored step ${index + 1}: ${step.text}`
+  })
+}
+
 export function stepAt(task: Task, number: string | undefined): Step {
   const index = Number(number) - 1
   const step = Number.isInteger(index) ? task.steps[index] : undefined

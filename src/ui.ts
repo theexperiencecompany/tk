@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite"
 import { agentServer } from "tui/agent"
 import { Dialog, type Frame, Input, type Mouse, type Rect, ScrollArea, type StyleInput, center, paint, runApp, split, text as drawText, truncate, wrap } from "tui"
 import type { Origin } from "./origin.ts"
-import { DIR, PRIORITIES, type Priority, type Step, type StepStatus, type Task, TkError, agentNames, checkText, list, nameSession, remove, restore, update } from "./store.ts"
+import { DIR, PRIORITIES, type Priority, type Step, type StepStatus, type Task, TkError, agentNames, checkText, list, nameSession, remove, removeStep, restore, restoreStep, update } from "./store.ts"
 
 const CONDUCTOR_DB = join(homedir(), "Library", "Application Support", "com.conductor.app", "conductor.db")
 const OPENCODE_DB = join(homedir(), ".local", "share", "opencode", "opencode.db")
@@ -122,8 +122,9 @@ let detailRefs = new Map<number, string>()
 let detailRect: Rect | null = null
 let detailHover = false
 let flash = { text: "", error: false, until: 0 }
-/** The tasks the last delete removed, so `u` can bring them back. */
-let deleted: string[] = []
+/** What the last delete removed, so `u` can bring it back: whole tasks, or one step. */
+type Deleted = { tasks: string[] } | { task: string; step: Step; index: number }
+let deleted: Deleted | null = null
 /** Tasks whose steps the details panel shows the other way from the default: open, but folded once done. */
 const flipped = new Set<string>()
 const folded = (task: Task) => (task.status === "done") !== flipped.has(task.id)
@@ -137,6 +138,9 @@ interface DetailItem {
   start: number
   end: number
   ref: string
+  /** The task and step it stands for, for keys that change them. */
+  task: Task | undefined
+  step: Step | undefined
   fold: string
   /** The ask a step sits under, for ← to go back up to. */
   parent: string
@@ -395,6 +399,8 @@ const itemKey = (fold: string, ref: string) => (fold ? `fold:${fold}` : ref)
 function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
   let at = 0
   let ref = ""
+  let task: Task | undefined
+  let step: Step | undefined
   let fold = ""
   let parent = ""
   const y = () => area.y + at - offset
@@ -409,7 +415,7 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
       const last = detailItems.at(-1)
       // A task's heading lines stay one item across the blank lines between them.
       if (last?.key === key) last.end = at
-      else detailItems.push({ key, start: at, end: at, ref, fold, parent: fold ? "" : parent })
+      else detailItems.push({ key, start: at, end: at, ref, task, step, fold, parent: fold ? "" : parent })
     }
     if (drawing && row >= area.y && row < area.y + area.rows) {
       if (focus === "detail" && key && key === detailCursor) {
@@ -430,8 +436,10 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
   return {
     line,
     /** Lines drawn from here on copy this reference when clicked. */
-    refer: (value: string) => {
-      ref = value
+    refer: (of?: Task, stepOf?: Step) => {
+      ref = of ? refOf(of, stepOf) : ""
+      task = of
+      step = stepOf
       fold = ""
     },
     /** Lines drawn from here on fold or open this task's steps when clicked, until the next refer. */
@@ -452,7 +460,7 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
 
 function drawTaskDetail(frame: Frame, area: Rect, task: Task, offset = 0, paint = true): number {
   const out = detailWriter(frame, area, offset, paint)
-  out.refer(refOf(task))
+  out.refer(task)
   const state = shown(task)
   const done = task.steps.filter((step) => step.status === "done").length
   out.title(task.title)
@@ -484,7 +492,7 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task, offset = 0, paint 
   })
   out.space()
   for (const step of task.steps) {
-    out.refer(refOf(task, step))
+    out.refer(task, step)
     drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by)
   }
   return out.total()
@@ -551,7 +559,7 @@ function drawFoldLine(frame: Frame, out: ReturnType<typeof detailWriter>, area: 
   const open = !folded(task)
   const state = shown(task)
   const done = task.steps.filter((step) => step.status === "done").length
-  out.refer(refOf(task))
+  out.refer(task)
   out.folds(task.id)
   out.line((x) => {
     const y = out.y()
@@ -570,7 +578,7 @@ function drawOverview(frame: Frame, out: ReturnType<typeof detailWriter>, area: 
     out.space()
     if (!drawFoldLine(frame, out, area, task, task.steps)) continue
     for (const step of task.steps) {
-      out.refer(refOf(task, step))
+      out.refer(task, step)
       drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by, { nested: true, brief: true })
     }
   }
@@ -596,7 +604,7 @@ function drawAllDetail(frame: Frame, area: Rect, offset = 0, paint = true): numb
   for (const [name, own] of themes) {
     out.space()
     out.space()
-    out.refer("")
+    out.refer()
     const open = own.filter((task) => task.status !== "done").length
     out.line((x) => {
       const label = `${open} open`
@@ -620,7 +628,7 @@ function drawAgentDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
     out.space()
     if (!drawFoldLine(frame, out, area, task, mine(task).length ? mine(task) : task.steps)) continue
     for (const step of mine(task)) {
-      out.refer(refOf(task, step))
+      out.refer(task, step)
       drawStep(frame, out, area, step, "", { nested: true, brief: false })
     }
     if (!mine(task).length) out.line((x) => text(frame, x + STEP_INDENT, out.y(), "started this ask", fg(C.faint)))
@@ -663,6 +671,8 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
       ["←→", "fold/open"],
       ["enter", item?.fold ? "fold/open" : "copy"],
       ["c", "copy"],
+      ...(item?.step ? [["d", "delete step"] as [string, string]] : []),
+      ...(deleted ? [["u", "undo delete"] as [string, string]] : []),
       ["esc", "back to list"],
       ["q", "quit"],
     ]
@@ -695,7 +705,7 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
     ...(row?.kind === "task" ? [["c", "copy"] as [string, string]] : []),
     ...edits,
     ...(row && row.kind !== "task" && detailOpen ? [["o", row.tasks.some((task) => !folded(task)) ? "fold all" : "open all"] as [string, string]] : []),
-    ...(deleted.length ? [["u", "undo delete"] as [string, string]] : []),
+    ...(deleted ? [["u", "undo delete"] as [string, string]] : []),
     ["q", "quit"],
   ]
   let x = area.x + PAD
@@ -849,16 +859,28 @@ function deleteRow(row: Selectable): string {
   if (row.kind === "all") throw new TkError("Pick a group or a task to delete")
   const own = row.kind === "task" ? [row.task] : row.tasks
   for (const task of own) remove(task.id)
-  deleted = own.map((task) => task.id)
+  deleted = { tasks: own.map((task) => task.id) }
   const what = row.kind === "task" ? `"${row.task.title}"` : `group ${row.name} and its ${own.length} task${own.length === 1 ? "" : "s"}`
   return `Deleted ${what}. u undoes`
 }
 
+/** Deletes the step the details panel's keys are on; `u` puts it back. */
+function deleteStep(task: Task, step: Step): string {
+  const removed = removeStep(task.id, String(task.steps.indexOf(step) + 1))
+  deleted = { task: task.id, ...removed }
+  return `Deleted step "${step.text}". u undoes`
+}
+
 function undoDelete(): string {
-  if (!deleted.length) throw new TkError("Nothing to undo")
-  for (const id of deleted) restore(id)
-  const count = deleted.length
-  deleted = []
+  if (!deleted) throw new TkError("Nothing to undo")
+  const undo = deleted
+  deleted = null
+  if ("step" in undo) {
+    restoreStep(undo.task, undo.step, undo.index)
+    return `Restored step "${undo.step.text}"`
+  }
+  for (const id of undo.tasks) restore(id)
+  const count = undo.tasks.length
   return `Restored ${count} task${count === 1 ? "" : "s"}`
 }
 
@@ -1047,6 +1069,12 @@ function detailKeys(name: string | undefined): boolean {
     else copy(item.ref)
   } else if (name === "c") {
     if (item.ref) copy(item.ref)
+  } else if ((name === "d" || name === "delete" || name === "backspace") && item.task && item.step) {
+    const { task, step } = item
+    // Steps go by number, so the next step takes this one's key; after the last, go to the line above.
+    const last = detailItems[at + 1]?.task !== task || !detailItems[at + 1]?.step
+    act(() => deleteStep(task, step))
+    if (last && detailItems[at - 1]) detailCursor = detailItems[at - 1].key
   } else return false
   return true
 }

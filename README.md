@@ -50,7 +50,7 @@ tk ui
 - `tab` switches between **By theme** (your asks under each group, with how far along each is) and **By agent** (each agent's work log: every step it took, under the ask it served).
 - **All tasks** sits at the top of the list: select it to see every ask, under its theme, in the details panel.
 - In the details panel, click an ask to fold or open its steps (done asks start folded); `o` folds or opens them all.
-- `→` moves the keys into the details panel: `↑↓` go through asks and steps, `→`/`←` open and fold an ask (`←` on a step jumps to its ask), `enter` folds or copies, `esc` or `←` goes back to the list.
+- `→` moves the keys into the details panel: `↑↓` go through asks and steps, `→`/`←` open and fold an ask (`←` on a step jumps to its ask), `enter` folds or copies, `d` deletes the step you're on (`u` undoes), `esc` or `←` goes back to the list.
 - `enter` folds a heading, or shows a task's details; `esc` toggles the details.
 - `r` renames whatever is selected: a task, a group, or the agent.
 - On a task: `e` edits its description, `g` moves it to another group (empty takes it out), `p` cycles its priority, `x` marks it done or reopens it.

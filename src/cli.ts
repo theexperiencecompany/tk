@@ -16,6 +16,7 @@ import {
   now,
   list,
   remove,
+  removeStep,
   restore,
   stepAt,
   update,
@@ -53,6 +54,7 @@ Look
   tk ui                                    the live viewer (mouse: drag the divider, click, scroll)
   tk mcp                                   MCP server that lets an agent drive a running viewer
   tk rm <id>                               delete a task (kept in the trash)
+  tk rm <id> <n>                           delete step n
   tk restore <id>                          bring a deleted task back
 
 Groups, tasks and steps
@@ -254,6 +256,10 @@ function run(args: string[]): string | null {
       return tasks.length ? tasks.map((task) => render(task)).join("\n\n") : "no tasks yet"
     }
     case "rm":
+      if (rest[0] !== undefined) {
+        const { step } = removeStep(need(id, "id"), rest[0])
+        return `removed step ${rest[0]} of ${id}: ${step.text}`
+      }
       remove(need(id, "id"))
       return `removed ${id} (tk restore ${id} brings it back)`
     case "restore":
