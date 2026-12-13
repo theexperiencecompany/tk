@@ -1,4 +1,4 @@
 #!/bin/sh
-# Runs tk from wherever this file is linked, e.g. ~/.local/bin/tk.
+# Runs tk from wherever this file is linked, e.g. ~/.local/bin/tk, or from an `npm install -g`.
 here=$(dirname "$(readlink -f "$0")")
-exec node --no-warnings "$here/../src/cli.ts" "$@"
+exec node --no-warnings --import "$here/strip-types.mjs" "$here/../src/cli.ts" "$@"
