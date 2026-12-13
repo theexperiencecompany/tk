@@ -78,6 +78,7 @@ interface Live {
 type Mode = "themes" | "agents"
 type Row =
   | { kind: "gap" }
+  | { kind: "all"; key: string; tasks: Task[] }
   | { kind: "now"; key: string; task: Task; step: Step }
   | { kind: "agent"; key: string; name: string; session: string; tasks: Task[] }
   | { kind: "group"; key: string; name: string; tasks: Task[] }
@@ -86,8 +87,10 @@ type Selectable = Exclude<Row, { kind: "gap" | "now" }>
 
 /** What the editor changes: a row's name, or a task's description or group. */
 type Field = "name" | "description" | "group"
+/** Rows that stand for something with a name: everything but the all-tasks line. */
+type NamedRow = Exclude<Selectable, { kind: "all" }>
 interface Editing {
-  row: Selectable
+  row: NamedRow
   field: Field
   value: string
 }
@@ -115,8 +118,14 @@ let detailHover = false
 let flash = { text: "", error: false, until: 0 }
 /** The tasks the last delete removed, so `u` can bring them back. */
 let deleted: string[] = []
+/** Tasks whose steps the details panel shows the other way from the default: open, but folded once done. */
+const flipped = new Set<string>()
+const folded = (task: Task) => (task.status === "done") !== flipped.has(task.id)
+/** Which task a click on each line of the details panel folds or opens. */
+let detailFolds = new Map<number, string>()
 
 const UNGROUPED = "Ungrouped"
+const ALL_KEY = "all"
 const agentKey = (session: string) => `agent:${session}`
 const groupKey = (group: string) => `group:${group}`
 /** A task can sit under several agents, so its key carries the heading it sits under. */
@@ -233,6 +242,10 @@ function headings(): Exclude<Selectable, { kind: "task" }>[] {
 
 /** Headings in the order their first task was created; a blank line around each heading, tasks inside sit together. */
 function rows(): Row[] {
+  return [{ kind: "all", key: ALL_KEY, tasks } as const, { kind: "gap" } as const, ...headingRows()]
+}
+
+function headingRows(): Row[] {
   return headings()
     .sort((a, b) => firstCreated(a.tasks).localeCompare(firstCreated(b.tasks)))
     .flatMap((header, index): Row[] => [
@@ -295,6 +308,13 @@ function drawRow(frame: Frame, area: Rect, y: number, row: Selectable): void {
     return
   }
   const open = row.tasks.filter((task) => task.status !== "done").length
+  if (row.kind === "all") {
+    text(frame, area.x + PAD, y, "≡ ", { fg: C.faint, bg })
+    text(frame, area.x + PAD + 2, y, "All tasks", { fg: C.text, bg, bold: true })
+    const label = `${open} open`
+    text(frame, right - label.length, y, label, { fg: C.faint, bg })
+    return
+  }
   let x = text(frame, area.x + PAD, y, `${collapsed.has(row.key) ? "▸" : "▾"} `, { fg: C.faint, bg })
   if (row.kind === "agent") x = badge(frame, x, y, appBadge(originOf(row.session))) + 1
   x = text(frame, x, y, truncate(row.name, right - x - 24), { fg: C.text, bg, bold: true })
@@ -350,13 +370,18 @@ function drawList(frame: Frame, area: Rect): void {
 function detailWriter(frame: Frame, area: Rect, offset = 0, paint = true) {
   let at = 0
   let ref = ""
+  let fold = ""
   const y = () => area.y + at - offset
-  if (paint) detailRefs = new Map()
+  if (paint) {
+    detailRefs = new Map()
+    detailFolds = new Map()
+  }
   const line = (draw: (x: number) => void) => {
     const row = y()
     if (paint && row >= area.y && row < area.y + area.rows) {
       draw(area.x)
-      if (ref) detailRefs.set(row, ref)
+      if (fold) detailFolds.set(row, fold)
+      else if (ref) detailRefs.set(row, ref)
     }
     at++
   }
@@ -365,6 +390,11 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, paint = true) {
     /** Lines drawn from here on copy this reference when clicked. */
     refer: (value: string) => {
       ref = value
+      fold = ""
+    },
+    /** Lines drawn from here on fold or open this task's steps when clicked, until the next refer. */
+    folds: (id: string) => {
+      fold = id
     },
     space: () => {
       at++
@@ -473,27 +503,64 @@ function drawSummary(frame: Frame, out: ReturnType<typeof detailWriter>, own: Ta
   })
 }
 
+/** A task's line in an overview, with a fold chevron; a click on it folds or opens the steps under it. */
+function drawFoldLine(frame: Frame, out: ReturnType<typeof detailWriter>, area: Rect, task: Task, steps: Step[]): boolean {
+  const open = !folded(task)
+  const state = shown(task)
+  const done = task.steps.filter((step) => step.status === "done").length
+  out.refer(refOf(task))
+  out.folds(task.id)
+  out.line((x) => {
+    const y = out.y()
+    const count = `${done}/${task.steps.length}`
+    text(frame, x, y, steps.length ? (open ? "▾" : "▸") : " ", fg(C.faint))
+    text(frame, x + 2, y, iconOf(frame, state), fg(SHOWN[state].color))
+    text(frame, x + 4, y, truncate(task.title, area.columns - count.length - 6), fg(state === "done" ? C.faint : C.text, { bold: true }))
+    text(frame, x + area.columns - count.length, y, count, fg(C.faint))
+  })
+  return open
+}
+
+/** Each ask with how far along it is, its steps under it unless folded. */
+function drawOverview(frame: Frame, out: ReturnType<typeof detailWriter>, area: Rect, own: Task[]): void {
+  for (const task of [...own].sort(inOrder)) {
+    out.space()
+    if (!drawFoldLine(frame, out, area, task, task.steps)) continue
+    for (const step of task.steps) {
+      out.refer(refOf(task, step))
+      drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by, { nested: true, brief: true })
+    }
+  }
+}
+
 /** A theme: how its asks stand, then each ask with how far along it is. */
 function drawGroupDetail(frame: Frame, area: Rect, row: Extract<Selectable, { kind: "group" }>, offset = 0, paint = true): number {
   const out = detailWriter(frame, area, offset, paint)
   out.title(row.name)
   out.space()
   drawSummary(frame, out, row.tasks, (x) => x)
-  for (const task of [...row.tasks].sort(inOrder)) {
+  drawOverview(frame, out, area, row.tasks)
+  return out.total()
+}
+
+/** Every ask, under its theme heading, in the list's order. */
+function drawAllDetail(frame: Frame, area: Rect, offset = 0, paint = true): number {
+  const out = detailWriter(frame, area, offset, paint)
+  out.title("All tasks")
+  out.space()
+  drawSummary(frame, out, tasks, (x) => x)
+  const themes = bucket(tasks, (task) => task.group || UNGROUPED).sort((a, b) => firstCreated(a[1]).localeCompare(firstCreated(b[1])))
+  for (const [name, own] of themes) {
     out.space()
-    out.refer(refOf(task))
-    const state = shown(task)
-    const done = task.steps.filter((step) => step.status === "done").length
+    out.space()
+    out.refer("")
+    const open = own.filter((task) => task.status !== "done").length
     out.line((x) => {
-      const count = `${done}/${task.steps.length}`
-      text(frame, x, out.y(), iconOf(frame, state), fg(SHOWN[state].color))
-      text(frame, x + 2, out.y(), truncate(task.title, area.columns - count.length - 4), fg(state === "done" ? C.faint : C.text, { bold: true }))
-      text(frame, x + area.columns - count.length, out.y(), count, fg(C.faint))
+      const label = `${open} open`
+      text(frame, x, out.y(), truncate(name.toUpperCase(), area.columns - label.length - 2), fg(C.muted, { bold: true }))
+      text(frame, x + area.columns - label.length, out.y(), label, fg(C.faint))
     })
-    for (const step of task.steps) {
-      out.refer(refOf(task, step))
-      drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by, { nested: true, brief: true })
-    }
+    drawOverview(frame, out, area, own)
   }
   return out.total()
 }
@@ -508,8 +575,7 @@ function drawAgentDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
   const mine = (task: Task): Step[] => task.steps.filter((step) => step.by === row.session)
   for (const task of [...row.tasks].sort((a, b) => latest(b).localeCompare(latest(a)))) {
     out.space()
-    out.refer(refOf(task))
-    out.line((x) => text(frame, x, out.y(), truncate(task.title, area.columns), fg(C.text, { bold: true })))
+    if (!drawFoldLine(frame, out, area, task, mine(task).length ? mine(task) : task.steps)) continue
     for (const step of mine(task)) {
       out.refer(refOf(task, step))
       drawStep(frame, out, area, step, "", { nested: true, brief: false })
@@ -548,7 +614,7 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
   }
   const details = detailOpen ? "hide details" : "show details"
   const toggles: [string, string][] =
-    row && row.kind !== "task"
+    row && row.kind !== "task" && row.kind !== "all"
       ? [
           ["enter", collapsed.has(row.key) ? "expand" : "collapse"],
           ["esc", details],
@@ -559,13 +625,16 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
       ? [["r", "rename"], ["e", "describe"], ["g", "group"], ["p", "priority"], ["x", row.task.status === "done" ? "reopen" : "done"], ["d", "delete"]]
       : row?.kind === "group"
         ? [["r", "rename"], ["d", "delete group"]]
-        : [["r", "rename"]]
+        : row?.kind === "agent"
+          ? [["r", "rename"]]
+          : []
   const hints: [string, string][] = [
     ["↑↓", "move"],
     ...toggles,
     ["tab", mode === "themes" ? "by agent" : "by theme"],
     ...(row?.kind === "task" ? [["c", "copy"] as [string, string]] : []),
     ...edits,
+    ...(row && row.kind !== "task" && detailOpen ? [["o", row.tasks.some((task) => !folded(task)) ? "fold all" : "open all"] as [string, string]] : []),
     ...(deleted.length ? [["u", "undo delete"] as [string, string]] : []),
     ["q", "quit"],
   ]
@@ -576,8 +645,8 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
   }
 }
 
-const NAME_TITLE: Record<Selectable["kind"], string> = { task: " Rename task ", agent: " Rename agent ", group: " Rename group " }
-const NAME_HINT: Record<Selectable["kind"], string> = {
+const NAME_TITLE: Record<NamedRow["kind"], string> = { task: " Rename task ", agent: " Rename agent ", group: " Rename group " }
+const NAME_HINT: Record<NamedRow["kind"], string> = {
   task: "The outcome in plain words",
   agent: "Empty goes back to the chat title",
   group: "A theme in plain words",
@@ -625,7 +694,7 @@ function drawEditor(frame: Frame): void {
 }
 
 /** Renames what a row stands for: a task's title, an agent's name, or a group across its tasks. */
-function rename(row: Selectable, value: string): string {
+function rename(row: NamedRow, value: string): string {
   if (row.kind === "task") {
     const title = checkText(value, "title")
     update(row.task.id, (stored) => {
@@ -717,6 +786,7 @@ function toggleDone(task: Task): string {
 /** Deletes a task, or a group with every task in it, into the trash; `u` undoes it. */
 function deleteRow(row: Selectable): string {
   if (row.kind === "agent") throw new TkError("Agents go away with their tasks; delete those instead")
+  if (row.kind === "all") throw new TkError("Pick a group or a task to delete")
   const own = row.kind === "task" ? [row.task] : row.tasks
   for (const task of own) remove(task.id)
   deleted = own.map((task) => task.id)
@@ -785,6 +855,7 @@ function over(rect: Rect, at: { x: number; y: number }): boolean {
 function drawDetail(frame: Frame, area: Rect, row: Selectable, offset = 0, paint = true): number {
   if (row.kind === "task") return drawTaskDetail(frame, area, row.task, offset, paint)
   if (row.kind === "group") return drawGroupDetail(frame, area, row, offset, paint)
+  if (row.kind === "all") return drawAllDetail(frame, area, offset, paint)
   return drawAgentDetail(frame, area, row, offset, paint)
 }
 
@@ -796,7 +867,7 @@ function move(by: number): void {
 
 function enter(): void {
   const row = selected()
-  if (!row || row.kind === "task") {
+  if (!row || row.kind === "task" || row.kind === "all") {
     detailOpen = !detailOpen
     return
   }
@@ -806,13 +877,26 @@ function enter(): void {
 
 function startEdit(field: Field): void {
   const row = selected()
-  if (!row) return
+  if (!row || row.kind === "all") return
   if (field !== "name") {
     if (row.kind === "task") editing = { row, field, value: field === "description" ? row.task.description : row.task.group }
     return
   }
   const value = row.kind === "task" ? row.task.title : row.kind === "group" ? row.name : (names[row.session] ?? row.name)
   editing = { row, field, value }
+}
+
+/** Folds every ask the details panel shows, or opens them all when they are already folded. */
+function foldAll(): void {
+  const row = selected()
+  if (!row || row.kind === "task" || !detailOpen) return
+  const own = row.tasks
+  const fold = own.some((task) => !folded(task))
+  for (const task of own) {
+    // Flipped means "the other way from its default", so set it to whatever lands on `fold`.
+    if ((task.status === "done") !== fold) flipped.add(task.id)
+    else flipped.delete(task.id)
+  }
 }
 
 /** Runs a change on the selected task; headings ignore task-only keys. */
@@ -833,6 +917,12 @@ function mouse(event: Mouse): boolean {
   else if (event.action === "drag" && dragging) listWidth = event.x
   else if (event.action === "release") dragging = false
   else if (event.action === "press" && dividerX >= 0 && event.x > dividerX) {
+    const fold = detailFolds.get(event.y)
+    if (fold) {
+      if (flipped.has(fold)) flipped.delete(fold)
+      else flipped.add(fold)
+      return true
+    }
     const ref = detailRefs.get(event.y)
     if (!ref) return false
     copy(ref)
@@ -880,6 +970,7 @@ export function keys(key: { name: string; text?: string; ctrl?: boolean; alt?: b
     if (next && row.kind !== "agent") highlighted = next
   }
   else if (name === "u") act(undoDelete)
+  else if (name === "o") foldAll()
   else if (name === "c" && !key.ctrl && !key.alt) {
     const row = selected()
     if (row?.kind === "task") copy(refOf(row.task))
