@@ -50,11 +50,13 @@ tk ui
 - `tab` switches between **By theme** (your asks under each group, with how far along each is) and **By agent** (each agent's work log: every step it took, under the ask it served).
 - **All tasks** sits at the top of the list: select it to see every ask, under its theme, in the details panel.
 - In the details panel, click an ask to fold or open its steps (done asks start folded); `o` folds or opens them all.
-- `→` moves the keys into the details panel: `↑↓` go through asks and steps, `→`/`←` open and fold an ask (`←` on a step jumps to its ask), `enter` folds or copies, `d` deletes the step you're on (`u` undoes), `esc` or `←` goes back to the list.
+- `→` moves the keys into the details panel: `↑↓` go through asks and steps, `→`/`←` open and fold an ask (`←` on a step jumps to its ask), `enter` folds or copies, `x` ticks a step or marks a task or theme done (again reopens it), `d` deletes the step, task or theme you're on, `esc` or `←` goes back to the list. Themes in All tasks fold too.
+- `x` on a group in the list marks all its asks done, or reopens them.
+- `u` undoes deletes one at a time, newest first, however many you made.
 - `enter` folds a heading, or shows a task's details; `esc` toggles the details.
 - `r` renames whatever is selected: a task, a group, or the agent.
 - On a task: `e` edits its description, `g` moves it to another group (empty takes it out), `p` cycles its priority, `x` marks it done or reopens it.
-- `d` (or delete) deletes the selected task, or a group with all its tasks. `u` undoes it; `tk restore <id>` brings one back later.
+- `d` (or delete) deletes the selected task, or a group with all its tasks; `tk restore <id>` brings one back later.
 - Click a task or a step (or press `c`) to copy `tk show <id> [<n>]`. Paste it to any agent: running it prints the task, the step, and the workspace, branch and folder its work lives in.
 - Drag the divider to resize the panels.
 - `q` or `Ctrl+C` quits.

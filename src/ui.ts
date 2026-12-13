@@ -122,9 +122,9 @@ let detailRefs = new Map<number, string>()
 let detailRect: Rect | null = null
 let detailHover = false
 let flash = { text: "", error: false, until: 0 }
-/** What the last delete removed, so `u` can bring it back: whole tasks, or one step. */
+/** What each delete removed, newest last, so `u` can bring them back one by one: whole tasks, or one step. */
 type Deleted = { tasks: string[] } | { task: string; step: Step; index: number }
-let deleted: Deleted | null = null
+const deleted: Deleted[] = []
 /** Tasks whose steps the details panel shows the other way from the default: open, but folded once done. */
 const flipped = new Set<string>()
 const folded = (task: Task) => (task.status === "done") !== flipped.has(task.id)
@@ -141,6 +141,9 @@ interface DetailItem {
   /** The task and step it stands for, for keys that change them. */
   task: Task | undefined
   step: Step | undefined
+  /** A theme heading in All tasks: its name and its tasks. */
+  group: string
+  tasks: Task[]
   fold: string
   /** The ask a step sits under, for ← to go back up to. */
   parent: string
@@ -403,6 +406,9 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
   let step: Step | undefined
   let fold = ""
   let parent = ""
+  let group = ""
+  let groupTasks: Task[] = []
+  let theme = ""
   const y = () => area.y + at - offset
   if (drawing) {
     detailRefs = new Map()
@@ -415,7 +421,8 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
       const last = detailItems.at(-1)
       // A task's heading lines stay one item across the blank lines between them.
       if (last?.key === key) last.end = at
-      else detailItems.push({ key, start: at, end: at, ref, task, step, fold, parent: fold ? "" : parent })
+      else
+        detailItems.push({ key, start: at, end: at, ref, task, step, group, tasks: groupTasks, fold, parent: group ? "" : fold ? theme : parent })
     }
     if (drawing && row >= area.y && row < area.y + area.rows) {
       if (focus === "detail" && key && key === detailCursor) {
@@ -441,6 +448,17 @@ function detailWriter(frame: Frame, area: Rect, offset = 0, drawing = true) {
       task = of
       step = stepOf
       fold = ""
+      group = ""
+    },
+    /** A theme heading: lines from here fold or open the theme, and the asks under it go back up to it. */
+    theme: (name: string, own: Task[]) => {
+      ref = ""
+      task = undefined
+      step = undefined
+      group = name
+      groupTasks = own
+      fold = groupKey(name)
+      theme = itemKey(fold, "")
     },
     /** Lines drawn from here on fold or open this task's steps when clicked, until the next refer. */
     folds: (id: string) => {
@@ -604,14 +622,16 @@ function drawAllDetail(frame: Frame, area: Rect, offset = 0, paint = true): numb
   for (const [name, own] of themes) {
     out.space()
     out.space()
-    out.refer()
+    out.theme(name, own)
     const open = own.filter((task) => task.status !== "done").length
+    const shut = flipped.has(groupKey(name))
     out.line((x) => {
       const label = `${open} open`
-      text(frame, x, out.y(), truncate(name.toUpperCase(), area.columns - label.length - 2), fg(C.muted, { bold: true }))
+      text(frame, x, out.y(), shut ? "▸" : "▾", fg(C.faint))
+      text(frame, x + 2, out.y(), truncate(name.toUpperCase(), area.columns - label.length - 4), fg(C.muted, { bold: true }))
       text(frame, x + area.columns - label.length, out.y(), label, fg(C.faint))
     })
-    drawOverview(frame, out, area, own)
+    if (!shut) drawOverview(frame, out, area, own)
   }
   return out.total()
 }
@@ -670,9 +690,10 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
       ["↑↓", "move"],
       ["←→", "fold/open"],
       ["enter", item?.fold ? "fold/open" : "copy"],
-      ["c", "copy"],
-      ...(item?.step ? [["d", "delete step"] as [string, string]] : []),
-      ...(deleted ? [["u", "undo delete"] as [string, string]] : []),
+      ...(item?.ref ? [["c", "copy"] as [string, string]] : []),
+      ...(item ? [["x", item.step ? (item.step.status === "done" ? "untick" : "tick") : "done/reopen"] as [string, string]] : []),
+      ...(item ? [["d", item.step ? "delete step" : item.group ? "delete group" : "delete task"] as [string, string]] : []),
+      ...(deleted.length ? [["u", undoLabel()] as [string, string]] : []),
       ["esc", "back to list"],
       ["q", "quit"],
     ]
@@ -694,7 +715,7 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
     row?.kind === "task"
       ? [["r", "rename"], ["e", "describe"], ["g", "group"], ["p", "priority"], ["x", row.task.status === "done" ? "reopen" : "done"], ["d", "delete"]]
       : row?.kind === "group"
-        ? [["r", "rename"], ["d", "delete group"]]
+        ? [["r", "rename"], ["x", row.tasks.every((task) => task.status === "done") ? "reopen all" : "all done"], ["d", "delete group"]]
         : row?.kind === "agent"
           ? [["r", "rename"]]
           : []
@@ -705,7 +726,7 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
     ...(row?.kind === "task" ? [["c", "copy"] as [string, string]] : []),
     ...edits,
     ...(row && row.kind !== "task" && detailOpen ? [["o", row.tasks.some((task) => !folded(task)) ? "fold all" : "open all"] as [string, string]] : []),
-    ...(deleted ? [["u", "undo delete"] as [string, string]] : []),
+    ...(deleted.length ? [["u", undoLabel()] as [string, string]] : []),
     ["q", "quit"],
   ]
   let x = area.x + PAD
@@ -853,35 +874,65 @@ function toggleDone(task: Task): string {
   return reopen ? "Reopened" : "Marked done"
 }
 
+/** Ticks a step done, or back to do. */
+function toggleStep(task: Task, step: Step): string {
+  const index = task.steps.indexOf(step)
+  const done = step.status !== "done"
+  update(task.id, (stored) => {
+    const own = stored.steps[index]
+    own.status = done ? "done" : "todo"
+    own.changed = new Date().toISOString()
+    if (!done) stored.status = "active"
+    return `step ${index + 1} ${own.status}: ${own.text}`
+  })
+  return done ? `Ticked "${step.text}"` : `Unticked "${step.text}"`
+}
+
+/** Marks every task in a group done, or reopens them all when they already are. */
+function toggleTasks(own: Task[], group: string): string {
+  const reopen = own.every((task) => task.status === "done")
+  for (const task of own)
+    update(task.id, (stored) => {
+      stored.status = reopen ? "active" : "done"
+      return reopen ? "reopened" : "done"
+    })
+  return reopen ? `Reopened ${group}` : `Marked ${group} done`
+}
+
 /** Deletes a task, or a group with every task in it, into the trash; `u` undoes it. */
 function deleteRow(row: Selectable): string {
   if (row.kind === "agent") throw new TkError("Agents go away with their tasks; delete those instead")
   if (row.kind === "all") throw new TkError("Pick a group or a task to delete")
-  const own = row.kind === "task" ? [row.task] : row.tasks
+  return row.kind === "task" ? deleteTasks([row.task]) : deleteTasks(row.tasks, row.name)
+}
+
+/** Deletes tasks into the trash, as one step `u` undoes; `group` names the group they made up. */
+function deleteTasks(own: Task[], group = ""): string {
   for (const task of own) remove(task.id)
-  deleted = { tasks: own.map((task) => task.id) }
-  const what = row.kind === "task" ? `"${row.task.title}"` : `group ${row.name} and its ${own.length} task${own.length === 1 ? "" : "s"}`
+  deleted.push({ tasks: own.map((task) => task.id) })
+  const what = group ? `group ${group} and its ${plural(own.length, "task")}` : `"${own[0].title}"`
   return `Deleted ${what}. u undoes`
 }
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`
+const undoLabel = () => (deleted.length > 1 ? `undo (${deleted.length})` : "undo delete")
 
 /** Deletes the step the details panel's keys are on; `u` puts it back. */
 function deleteStep(task: Task, step: Step): string {
   const removed = removeStep(task.id, String(task.steps.indexOf(step) + 1))
-  deleted = { task: task.id, ...removed }
+  deleted.push({ task: task.id, ...removed })
   return `Deleted step "${step.text}". u undoes`
 }
 
 function undoDelete(): string {
-  if (!deleted) throw new TkError("Nothing to undo")
-  const undo = deleted
-  deleted = null
+  const undo = deleted.pop()
+  if (!undo) throw new TkError("Nothing to undo")
   if ("step" in undo) {
     restoreStep(undo.task, undo.step, undo.index)
-    return `Restored step "${undo.step.text}"`
+    return `Restored step "${undo.step.text}"${deleted.length ? `. ${deleted.length} more to undo` : ""}`
   }
   for (const id of undo.tasks) restore(id)
-  const count = undo.tasks.length
-  return `Restored ${count} task${count === 1 ? "" : "s"}`
+  return `Restored ${plural(undo.tasks.length, "task")}${deleted.length ? `. ${deleted.length} more to undo` : ""}`
 }
 
 export function view(frame: Frame): void {
@@ -1041,6 +1092,18 @@ function mouse(event: Mouse): boolean {
   return true
 }
 
+/** Deletes the list's selected row, then lands on the next line after it, else the one before. */
+function deleteSelected(): void {
+  const row = selected()
+  if (!row) return
+  const keys = selectable(rows()).map((each) => each.key)
+  const gone = (key: string) => key === row.key || key.startsWith(`${row.key}>`)
+  const at = keys.indexOf(row.key)
+  const next = keys.slice(at).find((key) => !gone(key)) ?? keys.slice(0, at).findLast((key) => !gone(key))
+  act(() => deleteRow(row))
+  if (next && row.kind !== "agent" && row.kind !== "all") highlighted = next
+}
+
 function toggleFold(id: string): void {
   if (flipped.has(id)) flipped.delete(id)
   else flipped.add(id)
@@ -1054,7 +1117,7 @@ function detailKeys(name: string | undefined): boolean {
     focus = "list"
     return false
   }
-  const open = item.fold !== "" && !folded(tasks.find((task) => task.id === item.fold) as Task)
+  const open = isOpen(item)
   if (name === "down" || name === "j") detailCursor = (detailItems[at + 1] ?? item).key
   else if (name === "up" || name === "k") detailCursor = (detailItems[at - 1] ?? item).key
   else if (name === "right" || name === "l") {
@@ -1069,14 +1132,40 @@ function detailKeys(name: string | undefined): boolean {
     else copy(item.ref)
   } else if (name === "c") {
     if (item.ref) copy(item.ref)
-  } else if ((name === "d" || name === "delete" || name === "backspace") && item.task && item.step) {
-    const { task, step } = item
-    // Steps go by number, so the next step takes this one's key; after the last, go to the line above.
-    const last = detailItems[at + 1]?.task !== task || !detailItems[at + 1]?.step
-    act(() => deleteStep(task, step))
-    if (last && detailItems[at - 1]) detailCursor = detailItems[at - 1].key
-  } else return false
+  } else if (name === "x") act(() => toggleItem(item))
+  else if (name === "d" || name === "delete" || name === "backspace") deleteItem(item, at)
+  else return false
   return true
+}
+
+/** Whether a details line that folds is open: a theme stays open until folded, a task's default depends on whether it is done. */
+function isOpen(item: DetailItem): boolean {
+  if (item.group) return !flipped.has(item.fold)
+  return item.fold !== "" && item.task !== undefined && !folded(item.task)
+}
+
+function toggleItem(item: DetailItem): string {
+  if (item.group) return toggleTasks(item.tasks, item.group)
+  if (!item.task) throw new TkError("Nothing to tick here")
+  return item.step ? toggleStep(item.task, item.step) : toggleDone(item.task)
+}
+
+/** Deletes what a details line stands for: a step, a task, or a theme with its tasks. */
+function deleteItem(item: DetailItem, at: number): void {
+  const row = selected()
+  const { task, step } = item
+  // The selected task's own heading: delete it as the list would, so the list moves on too.
+  if (task && !step && row?.kind === "task" && row.task.id === task.id) return deleteSelected()
+  // Land on the next line that stays, else the one above. Steps go by number, so the next step takes this one's key.
+  const goes = (other: DetailItem) =>
+    item.group ? other.group === item.group || item.tasks.includes(other.task as Task) : step ? false : other.task?.id === task?.id
+  const next = step ? (detailItems[at + 1]?.step && detailItems[at + 1].task?.id === task?.id ? item : undefined) : detailItems.slice(at + 1).find((other) => !goes(other))
+  const land = next ?? detailItems[at - 1]
+  if (item.group) act(() => deleteTasks(item.tasks, item.group))
+  else if (task && step) act(() => deleteStep(task, step))
+  else if (task) act(() => deleteTasks([task]))
+  else return
+  if (land) detailCursor = land.key
 }
 
 /** Puts a tk reference on the clipboard, to paste into any agent. */
@@ -1089,8 +1178,13 @@ function copy(ref: string): void {
 }
 
 export function keys(key: { name: string; text?: string; ctrl?: boolean; alt?: boolean; mouse?: Mouse }, stop: () => void): boolean {
+  if (key.ctrl && key.name === "char" && key.text === "c") {
+    stop()
+    return true
+  }
   if (editing) return false
   if (key.name === "mouse" && key.mouse) return mouse(key.mouse)
+  if (key.ctrl || key.alt) return false
   const name = key.name === "char" ? key.text : key.name
   if (focus === "detail" && detailKeys(name)) return true
   if (name === "q") stop()
@@ -1104,18 +1198,12 @@ export function keys(key: { name: string; text?: string; ctrl?: boolean; alt?: b
   else if (name === "e") startEdit("description")
   else if (name === "g") startEdit("group")
   else if (name === "p") onTask(cyclePriority)
-  else if (name === "x") onTask(toggleDone)
-  else if (name === "d" || name === "delete" || name === "backspace") {
+  else if (name === "x") {
     const row = selected()
-    if (!row) return true
-    // Land on the next line after what goes, else the one before it.
-    const keys = selectable(rows()).map((each) => each.key)
-    const gone = (key: string) => key === row.key || key.startsWith(`${row.key}>`)
-    const at = keys.indexOf(row.key)
-    const next = keys.slice(at).find((key) => !gone(key)) ?? keys.slice(0, at).findLast((key) => !gone(key))
-    act(() => deleteRow(row))
-    if (next && row.kind !== "agent") highlighted = next
+    if (row?.kind === "task") act(() => toggleDone(row.task))
+    else if (row?.kind === "group") act(() => toggleTasks(row.tasks, row.name))
   }
+  else if (name === "d" || name === "delete" || name === "backspace") deleteSelected()
   else if (name === "u") act(undoDelete)
   else if (name === "o") foldAll()
   else if (name === "c" && !key.ctrl && !key.alt) {
