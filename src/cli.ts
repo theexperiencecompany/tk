@@ -16,6 +16,7 @@ import {
   now,
   list,
   remove,
+  restore,
   stepAt,
   update,
 } from "./store.ts"
@@ -51,7 +52,8 @@ Look
   tk ls                                    every task
   tk ui                                    the live viewer (mouse: drag the divider, click, scroll)
   tk mcp                                   MCP server that lets an agent drive a running viewer
-  tk rm <id>                               delete a task
+  tk rm <id>                               delete a task (kept in the trash)
+  tk restore <id>                          bring a deleted task back
 
 Groups, tasks and steps
   Task:  one thing the user asked for, in their terms. Long, complex asks are
@@ -253,7 +255,9 @@ function run(args: string[]): string | null {
     }
     case "rm":
       remove(need(id, "id"))
-      return `removed ${id}`
+      return `removed ${id} (tk restore ${id} brings it back)`
+    case "restore":
+      return render(restore(need(id, "id")))
     case "ui":
     case "mcp":
       return null

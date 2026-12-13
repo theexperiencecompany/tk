@@ -4,9 +4,9 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { agentServer } from "tui/agent"
-import { Dialog, type Frame, Input, type Mouse, type Rect, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
+import { Dialog, type Frame, Input, type Mouse, type Rect, ScrollArea, type StyleInput, center, paint, runApp, split, text, truncate, wrap } from "tui"
 import type { Origin } from "./origin.ts"
-import { DIR, type Priority, type Step, type StepStatus, type Task, TkError, agentNames, checkText, list, nameSession, update } from "./store.ts"
+import { DIR, PRIORITIES, type Priority, type Step, type StepStatus, type Task, TkError, agentNames, checkText, list, nameSession, remove, restore, update } from "./store.ts"
 
 const CONDUCTOR_DB = join(homedir(), "Library", "Application Support", "com.conductor.app", "conductor.db")
 const OPENCODE_DB = join(homedir(), ".local", "share", "opencode", "opencode.db")
@@ -84,8 +84,11 @@ type Row =
   | { kind: "task"; key: string; task: Task }
 type Selectable = Exclude<Row, { kind: "gap" | "now" }>
 
+/** What the editor changes: a row's name, or a task's description or group. */
+type Field = "name" | "description" | "group"
 interface Editing {
   row: Selectable
+  field: Field
   value: string
 }
 
@@ -106,7 +109,12 @@ let dividerX = -1
 let lineKeys = new Map<number, string>()
 /** What a click on each line of the details panel copies: the tk command that shows that task or step. */
 let detailRefs = new Map<number, string>()
+/** Where the last frame drew the details panel, and whether the pointer was over it: its bar shows on hover. */
+let detailRect: Rect | null = null
+let detailHover = false
 let flash = { text: "", error: false, until: 0 }
+/** The tasks the last delete removed, so `u` can bring them back. */
+let deleted: string[] = []
 
 const UNGROUPED = "Ungrouped"
 const agentKey = (session: string) => `agent:${session}`
@@ -335,16 +343,22 @@ function drawList(frame: Frame, area: Rect): void {
   })
 }
 
-function detailWriter(frame: Frame, area: Rect) {
-  let y = area.y
+/**
+ * Writes the details panel's lines, or only counts them for the scroll area: `paint` false skips
+ * drawing, and `offset` is how many rows scrolled above the view.
+ */
+function detailWriter(frame: Frame, area: Rect, offset = 0, paint = true) {
+  let at = 0
   let ref = ""
-  detailRefs = new Map()
+  const y = () => area.y + at - offset
+  if (paint) detailRefs = new Map()
   const line = (draw: (x: number) => void) => {
-    if (y < area.y + area.rows) {
+    const row = y()
+    if (paint && row >= area.y && row < area.y + area.rows) {
       draw(area.x)
-      if (ref) detailRefs.set(y, ref)
+      if (ref) detailRefs.set(row, ref)
     }
-    y++
+    at++
   }
   return {
     line,
@@ -353,17 +367,18 @@ function detailWriter(frame: Frame, area: Rect) {
       ref = value
     },
     space: () => {
-      y++
+      at++
     },
-    y: () => y,
+    y,
+    total: () => at,
     title: (value: string) => {
-      for (const part of wrap(value, area.columns).slice(0, 2)) line((x) => text(frame, x, y, part, fg(C.text, { bold: true }), area))
+      for (const part of wrap(value, area.columns).slice(0, 2)) line((x) => text(frame, x, y(), part, fg(C.text, { bold: true }), area))
     },
   }
 }
 
-function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
-  const out = detailWriter(frame, area)
+function drawTaskDetail(frame: Frame, area: Rect, task: Task, offset = 0, paint = true): number {
+  const out = detailWriter(frame, area, offset, paint)
   out.refer(refOf(task))
   const state = shown(task)
   const done = task.steps.filter((step) => step.status === "done").length
@@ -399,6 +414,7 @@ function drawTaskDetail(frame: Frame, area: Rect, task: Task): void {
     out.refer(refOf(task, step))
     drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by)
   }
+  return out.total()
 }
 
 /** How a step sits: under its task with an arrow (in a heading's overview); brief drops who, when, and notes but a human step's. */
@@ -458,8 +474,8 @@ function drawSummary(frame: Frame, out: ReturnType<typeof detailWriter>, own: Ta
 }
 
 /** A theme: how its asks stand, then each ask with how far along it is. */
-function drawGroupDetail(frame: Frame, area: Rect, row: Extract<Selectable, { kind: "group" }>): void {
-  const out = detailWriter(frame, area)
+function drawGroupDetail(frame: Frame, area: Rect, row: Extract<Selectable, { kind: "group" }>, offset = 0, paint = true): number {
+  const out = detailWriter(frame, area, offset, paint)
   out.title(row.name)
   out.space()
   drawSummary(frame, out, row.tasks, (x) => x)
@@ -479,11 +495,12 @@ function drawGroupDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
       drawStep(frame, out, area, step, step.by === task.origin.session ? "" : step.by, { nested: true, brief: true })
     }
   }
+  return out.total()
 }
 
 /** An agent's work log: every step it added or moved, under the ask it belongs to, newest ask first. */
-function drawAgentDetail(frame: Frame, area: Rect, row: Extract<Selectable, { kind: "agent" }>): void {
-  const out = detailWriter(frame, area)
+function drawAgentDetail(frame: Frame, area: Rect, row: Extract<Selectable, { kind: "agent" }>, offset = 0, paint = true): number {
+  const out = detailWriter(frame, area, offset, paint)
   out.title(row.name)
   out.space()
   drawSummary(frame, out, row.tasks, (x) => badge(frame, x, out.y(), appBadge(originOf(row.session))) + 2)
@@ -499,6 +516,7 @@ function drawAgentDetail(frame: Frame, area: Rect, row: Extract<Selectable, { ki
     }
     if (!mine(task).length) out.line((x) => text(frame, x + STEP_INDENT, out.y(), "started this ask", fg(C.faint)))
   }
+  return out.total()
 }
 
 function drawHeader(frame: Frame, area: Rect): void {
@@ -536,12 +554,19 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
           ["esc", details],
         ]
       : [["enter/esc", details]]
+  const edits: [string, string][] =
+    row?.kind === "task"
+      ? [["r", "rename"], ["e", "describe"], ["g", "group"], ["p", "priority"], ["x", row.task.status === "done" ? "reopen" : "done"], ["d", "delete"]]
+      : row?.kind === "group"
+        ? [["r", "rename"], ["d", "delete group"]]
+        : [["r", "rename"]]
   const hints: [string, string][] = [
     ["↑↓", "move"],
     ...toggles,
     ["tab", mode === "themes" ? "by agent" : "by theme"],
-    ["click/c", "copy for an agent"],
-    ["r", "rename"],
+    ...(row?.kind === "task" ? [["c", "copy"] as [string, string]] : []),
+    ...edits,
+    ...(deleted.length ? [["u", "undo delete"] as [string, string]] : []),
     ["q", "quit"],
   ]
   let x = area.x + PAD
@@ -551,12 +576,16 @@ function drawFooter(frame: Frame, area: Rect, row: Selectable | undefined): void
   }
 }
 
-const EDITOR_TITLE: Record<Selectable["kind"], string> = { task: " Rename task ", agent: " Rename agent ", group: " Rename group " }
-const EDITOR_HINT: Record<Selectable["kind"], string> = {
+const NAME_TITLE: Record<Selectable["kind"], string> = { task: " Rename task ", agent: " Rename agent ", group: " Rename group " }
+const NAME_HINT: Record<Selectable["kind"], string> = {
   task: "The outcome in plain words",
   agent: "Empty goes back to the chat title",
   group: "A theme in plain words",
 }
+const editorTitle = (open: Editing) =>
+  open.field === "name" ? NAME_TITLE[open.row.kind] : open.field === "description" ? " Edit description " : " Move to group "
+const editorHint = (open: Editing) =>
+  open.field === "name" ? NAME_HINT[open.row.kind] : open.field === "description" ? "What was asked and why" : "Empty takes it out of its group"
 
 function drawEditor(frame: Frame): void {
   const open = editing
@@ -565,7 +594,7 @@ function drawEditor(frame: Frame): void {
     {
       id: "editor",
       open: open !== null,
-      title: open ? EDITOR_TITLE[open.row.kind] : "",
+      title: open ? editorTitle(open) : "",
       onOpenChange: (isOpen) => {
         if (!isOpen) editing = null
         frame.redraw()
@@ -579,14 +608,14 @@ function drawEditor(frame: Frame): void {
           frame,
           {
             id: "editor-input",
-            label: EDITOR_TITLE[open.row.kind].trim(),
+            label: editorTitle(open).trim(),
             value: open.value,
             autoFocus: true,
-            placeholder: EDITOR_HINT[open.row.kind],
+            placeholder: editorHint(open),
             onValueChange: (value) => {
               open.value = value
             },
-            onSubmit: (value) => save(open.row, value),
+            onSubmit: (value) => save(open, value),
           },
           (input) => Input.Field(input, { ...inside, rows: 1 }),
         )
@@ -620,21 +649,94 @@ function rename(row: Selectable, value: string): string {
   return `Group renamed to ${group}`
 }
 
-function save(row: Selectable, value: string): void {
+/** Sets a task's description, or moves it to another group ("" takes it out). */
+function edit(task: Task, field: Exclude<Field, "name">, value: string): string {
+  if (field === "description") {
+    const description = value.trim() ? checkText(value, "description") : ""
+    update(task.id, (stored) => {
+      stored.description = description
+      return description ? "new description" : "description cleared"
+    })
+    return description ? "Description saved" : "Description cleared"
+  }
+  const group = value.trim() ? checkText(value, "group") : ""
+  update(task.id, (stored) => {
+    stored.group = group
+    return group ? `moved to group ${group}` : "left its group"
+  })
+  // Follow the task to where it now sits.
+  if (mode === "themes") highlighted = taskKey(groupKey(group || UNGROUPED), task.id)
+  return group ? `Moved to ${group}` : "Taken out of its group"
+}
+
+function save(open: Editing, value: string): void {
+  const { row, field } = open
   try {
-    flash = { text: rename(row, value), error: false, until: Date.now() + FLASH_MS }
+    const done = field === "name" || row.kind !== "task" ? rename(row, value) : edit(row.task, field, value)
+    if (field === "name" && row.kind === "group") highlighted = groupKey(value.trim())
+    flash = { text: done, error: false, until: Date.now() + FLASH_MS }
   } catch (error) {
     if (!(error instanceof TkError)) throw error
     flash = { text: error.message, error: true, until: Date.now() + FLASH_MS }
   }
   editing = null
-  if (row.kind === "group") highlighted = groupKey(value.trim())
   reload()
+}
+
+/** Runs a change from a key, showing what it did or why it was refused. */
+function act(change: () => string): void {
+  try {
+    flash = { text: change(), error: false, until: Date.now() + FLASH_MS }
+  } catch (error) {
+    if (!(error instanceof TkError)) throw error
+    flash = { text: error.message, error: true, until: Date.now() + FLASH_MS }
+  }
+  reload()
+}
+
+/** The next priority round the cycle: urgent, high, normal, low. */
+function cyclePriority(task: Task): string {
+  const next = PRIORITIES[(PRIORITIES.indexOf(task.priority) + 1) % PRIORITIES.length]
+  update(task.id, (stored) => {
+    stored.priority = next
+    return `priority ${next}`
+  })
+  return `Priority ${PRIORITY[next].label}`
+}
+
+/** Marks a task done, or reopens a finished one. */
+function toggleDone(task: Task): string {
+  const reopen = task.status === "done"
+  update(task.id, (stored) => {
+    stored.status = reopen ? "active" : "done"
+    return reopen ? "reopened" : "done"
+  })
+  return reopen ? "Reopened" : "Marked done"
+}
+
+/** Deletes a task, or a group with every task in it, into the trash; `u` undoes it. */
+function deleteRow(row: Selectable): string {
+  if (row.kind === "agent") throw new TkError("Agents go away with their tasks; delete those instead")
+  const own = row.kind === "task" ? [row.task] : row.tasks
+  for (const task of own) remove(task.id)
+  deleted = own.map((task) => task.id)
+  const what = row.kind === "task" ? `"${row.task.title}"` : `group ${row.name} and its ${own.length} task${own.length === 1 ? "" : "s"}`
+  return `Deleted ${what}. u undoes`
+}
+
+function undoDelete(): string {
+  if (!deleted.length) throw new TkError("Nothing to undo")
+  for (const id of deleted) restore(id)
+  const count = deleted.length
+  deleted = []
+  return `Restored ${count} task${count === 1 ? "" : "s"}`
 }
 
 export function view(frame: Frame): void {
   const [header, , body, , footer] = split(frame.rect, "rows", [1, 1, -1, 1, 1])
   const row = selected()
+  detailRect = null
+  detailHover = false
   drawHeader(frame, header)
   drawFooter(frame, footer, row)
   if (tasks.length === 0) {
@@ -654,11 +756,36 @@ export function view(frame: Frame): void {
     const ruleStyle = fg(dragging ? C.blue : C.rule)
     for (let y = rule.y; y < rule.y + rule.rows; y++) text(frame, rule.x, y, "│", ruleStyle)
     const area = { ...right, x: right.x + PAD + 1, columns: right.columns - PAD * 2 - 1 }
-    if (row?.kind === "task") drawTaskDetail(frame, area, row.task)
-    else if (row?.kind === "group") drawGroupDetail(frame, area, row)
-    else if (row) drawAgentDetail(frame, area, row)
+    if (row) {
+      // The last column stays free for the bar, so the text doesn't reflow when it appears.
+      const content = { ...area, columns: area.columns - 1 }
+      const total = drawDetail(frame, content, row, 0, false)
+      detailRect = right
+      detailHover = over(right, frame.pointer)
+      const bar = detailHover && total > content.rows
+      ScrollArea.Root(
+        frame,
+        { id: `detail:${row.key}`, label: "Details", total, scrollbar: bar, focusable: false },
+        (root) =>
+          ScrollArea.Viewport(root, bar ? area : content, (viewport) => {
+            drawDetail(frame, viewport.rect, row, viewport.api.offset())
+          }),
+      )
+    }
   }
   drawEditor(frame)
+}
+
+/** Whether a point is inside a rect. */
+function over(rect: Rect, at: { x: number; y: number }): boolean {
+  return at.x >= rect.x && at.x < rect.x + rect.columns && at.y >= rect.y && at.y < rect.y + rect.rows
+}
+
+/** The selected row's details: drawn, or with `paint` false only counted. Returns their height. */
+function drawDetail(frame: Frame, area: Rect, row: Selectable, offset = 0, paint = true): number {
+  if (row.kind === "task") return drawTaskDetail(frame, area, row.task, offset, paint)
+  if (row.kind === "group") return drawGroupDetail(frame, area, row, offset, paint)
+  return drawAgentDetail(frame, area, row, offset, paint)
 }
 
 function move(by: number): void {
@@ -677,15 +804,29 @@ function enter(): void {
   else collapsed.add(row.key)
 }
 
-function startRename(): void {
+function startEdit(field: Field): void {
   const row = selected()
   if (!row) return
+  if (field !== "name") {
+    if (row.kind === "task") editing = { row, field, value: field === "description" ? row.task.description : row.task.group }
+    return
+  }
   const value = row.kind === "task" ? row.task.title : row.kind === "group" ? row.name : (names[row.session] ?? row.name)
-  editing = { row, value }
+  editing = { row, field, value }
+}
+
+/** Runs a change on the selected task; headings ignore task-only keys. */
+function onTask(change: (task: Task) => string): void {
+  const row = selected()
+  if (row?.kind === "task") act(() => change(row.task))
 }
 
 /** Drag the divider to resize, click a line to select it (a second click folds a heading), wheel to move. */
 function mouse(event: Mouse): boolean {
+  // Showing or hiding the details bar is the only reason a move needs a frame.
+  if (event.action === "move") return detailRect !== null && over(detailRect, event) !== detailHover
+  // The details panel scrolls itself: a wheel at its end must not move the list's selection.
+  if ((event.action === "scroll-down" || event.action === "scroll-up") && dividerX >= 0 && event.x > dividerX) return true
   if (event.action === "scroll-down") move(1)
   else if (event.action === "scroll-up") move(-1)
   else if (event.action === "press" && Math.abs(event.x - dividerX) <= 1) dragging = true
@@ -715,15 +856,31 @@ function copy(ref: string): void {
     : { text: `Copied "${ref}". Paste it to any agent`, error: false, until: Date.now() + FLASH_MS }
 }
 
-export function keys(key: { name: string; text?: string; mouse?: Mouse }, stop: () => void): boolean {
+export function keys(key: { name: string; text?: string; ctrl?: boolean; alt?: boolean; mouse?: Mouse }, stop: () => void): boolean {
   if (editing) return false
   if (key.name === "mouse" && key.mouse) return mouse(key.mouse)
   const name = key.name === "char" ? key.text : key.name
   if (name === "q") stop()
   else if (name === "down" || name === "j") move(1)
   else if (name === "up" || name === "k") move(-1)
-  else if (name === "r") startRename()
-  else if (name === "c") {
+  else if (name === "r") startEdit("name")
+  else if (name === "e") startEdit("description")
+  else if (name === "g") startEdit("group")
+  else if (name === "p") onTask(cyclePriority)
+  else if (name === "x") onTask(toggleDone)
+  else if (name === "d" || name === "delete" || name === "backspace") {
+    const row = selected()
+    if (!row) return true
+    // Land on the next line after what goes, else the one before it.
+    const keys = selectable(rows()).map((each) => each.key)
+    const gone = (key: string) => key === row.key || key.startsWith(`${row.key}>`)
+    const at = keys.indexOf(row.key)
+    const next = keys.slice(at).find((key) => !gone(key)) ?? keys.slice(0, at).findLast((key) => !gone(key))
+    act(() => deleteRow(row))
+    if (next && row.kind !== "agent") highlighted = next
+  }
+  else if (name === "u") act(undoDelete)
+  else if (name === "c" && !key.ctrl && !key.alt) {
     const row = selected()
     if (row?.kind === "task") copy(refOf(row.task))
   }

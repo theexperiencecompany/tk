@@ -4,7 +4,7 @@ A task tracker for coding agents, with a live terminal viewer for the person wat
 
 Agents log long work step by step with a small CLI. You keep `tk ui` open on a side monitor and see what each agent is doing, what is left, and which steps are for humans.
 
-![tk ui](docs/screenshot.png)
+![A tour of tk ui: moving through asks, folding a theme, a step finishing live, copying, renaming, and the By agent view](docs/demo.gif)
 
 ## How work is shaped
 
@@ -40,11 +40,15 @@ tk ui
 ## The viewer
 
 - `↑↓` or `j`/`k` to move, or click and scroll with the mouse.
+- The details panel scrolls with the wheel when the pointer is over it; its bar appears while you hover.
 - `tab` switches between **By theme** (your asks under each group, with how far along each is) and **By agent** (each agent's work log: every step it took, under the ask it served).
 - `enter` folds a heading, or shows a task's details; `esc` toggles the details.
 - `r` renames whatever is selected: a task, a group, or the agent.
+- On a task: `e` edits its description, `g` moves it to another group (empty takes it out), `p` cycles its priority, `x` marks it done or reopens it.
+- `d` (or delete) deletes the selected task, or a group with all its tasks. `u` undoes it; `tk restore <id>` brings one back later.
 - Click a task or a step (or press `c`) to copy `tk show <id> [<n>]`. Paste it to any agent: running it prints the task, the step, and the workspace, branch and folder its work lives in.
 - Drag the divider to resize the panels.
+- `q` or `Ctrl+C` quits.
 
 Agents go by their tab name in Conductor or OpenCode until renamed. Tasks with no update for 20 minutes, whose chat is not working, show as stuck.
 

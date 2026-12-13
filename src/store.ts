@@ -234,9 +234,25 @@ export function update(id: string, change: (task: Task) => string): Task {
   })
 }
 
+const TRASH = join(DIR, ".trash")
+const trashOf = (id: string) => join(TRASH, `${id}.json`)
+
+/** Deletes a task into the trash, so `tk restore` or the viewer's undo can bring it back. */
 export function remove(id: string): void {
   get(id)
-  rmSync(pathOf(id))
+  mkdirSync(TRASH, { recursive: true })
+  withLock(id, () => renameSync(pathOf(id), trashOf(id)))
+}
+
+/** Brings a deleted task back from the trash. */
+export function restore(id: string): Task {
+  checkId(id)
+  withLock(id, () => {
+    if (readFile(id)) throw new TkError(`task "${id}" already exists`)
+    if (!statSync(trashOf(id), { throwIfNoEntry: false })) throw new TkError(`no deleted task "${id}" to restore`)
+    renameSync(trashOf(id), pathOf(id))
+  })
+  return get(id)
 }
 
 /** Tasks shown side by side with this one: the same agent's tasks in the same group. */
