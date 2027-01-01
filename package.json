@@ -1,6 +1,6 @@
 {
   "name": "@theexperiencecompany/tk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A task tracker for coding agents, with a live terminal viewer for the person watching them.",
   "type": "module",
   "repository": {
