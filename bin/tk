@@ -1,4 +1,15 @@
 #!/bin/sh
 # Runs tk from wherever this file is linked, e.g. ~/.local/bin/tk, or from an `npm install -g`.
+if ! command -v node >/dev/null 2>&1; then
+  echo "tk: Node.js 24 or newer is required, but node was not found on PATH." >&2
+  echo "tk: install Node 24 (https://nodejs.org or a version manager like mise or nvm), then run tk again." >&2
+  exit 1
+fi
+node_major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)
+if [ -z "$node_major" ] || [ "$node_major" -lt 24 ]; then
+  echo "tk: Node.js 24 or newer is required; found $(node -v 2>/dev/null || echo 'an unknown version')." >&2
+  echo "tk: install Node 24 (https://nodejs.org or a version manager like mise or nvm), then run tk again." >&2
+  exit 1
+fi
 here=$(dirname "$(readlink -f "$0")")
 exec node --no-warnings --import "$here/strip-types.mjs" "$here/../src/cli.ts" "$@"

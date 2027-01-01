@@ -1,12 +1,28 @@
 {
-  "name": "tk",
-  "private": true,
+  "name": "@theexperiencecompany/tk",
+  "version": "0.1.0",
+  "description": "A task tracker for coding agents, with a live terminal viewer for the person watching them.",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/theexperiencecompany/tk.git"
+  },
+  "homepage": "https://github.com/theexperiencecompany/tk#readme",
+  "bugs": {
+    "url": "https://github.com/theexperiencecompany/tk/issues"
+  },
   "dependencies": {
     "tui": "0.4.1"
   },
   "bin": {
     "tk": "bin/tk"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "screenshot": "node --no-warnings scripts/screenshot.ts && rsvg-convert -z 2 docs/screenshot.svg -o docs/screenshot.png && rm docs/screenshot.svg"

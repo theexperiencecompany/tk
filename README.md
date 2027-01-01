@@ -19,7 +19,13 @@ tk refuses text that is too long to skim: titles and steps under 50 characters, 
 Needs Node 24 or newer.
 
 ```sh
-npm install -g github:theexperiencecompany/tk
+npm install -g @theexperiencecompany/tk
+```
+
+Or run it without installing:
+
+```sh
+npx @theexperiencecompany/tk --help
 ```
 
 To work on tk itself, run it from a checkout instead:
