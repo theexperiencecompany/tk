@@ -1,5 +1,7 @@
 # tk
 
+[![npm](https://img.shields.io/npm/v/@theexperiencecompany/tk?label=npm)](https://www.npmjs.com/package/@theexperiencecompany/tk)
+
 A task tracker for coding agents, with a live terminal viewer for the person watching them.
 
 Agents log long work step by step with a small CLI. You keep `tk ui` open on a side monitor and see what each agent is doing, what is left, and which steps are for humans.
