@@ -178,13 +178,19 @@ function ago(iso: string): string {
   return `${Math.round(seconds / 86_400)}d`
 }
 
-function shown(task: Task): Shown {
+/** The agents whose chats decide a quiet task's state: those on a step in progress, else the one that opened it. */
+function workingOn(task: Task): string[] {
+  const doing = task.steps.filter((step) => step.status === "doing").map((step) => step.by).filter(Boolean)
+  return [...new Set(doing.length ? doing : [task.origin.session].filter(Boolean))]
+}
+
+export function shown(task: Task, statusOf: (session: string) => string | undefined = (session) => live.get(session)?.status): Shown {
   if (task.status === "done") return "done"
   if (task.status === "blocked") return "blocked"
   if (humanTurn(task)) return "human"
   if (task.steps.every((step) => step.status === "todo")) return "queued"
   const quiet = Date.now() - Date.parse(task.updated) > STUCK_AFTER_MS
-  return quiet && live.get(task.origin.session)?.status !== "working" ? "stuck" : "active"
+  return quiet && !workingOn(task).some((session) => statusOf(session) === "working") ? "stuck" : "active"
 }
 
 function agentName(session: string): string {
@@ -258,6 +264,11 @@ function humanTurn(task: Task): Step | undefined {
 /** Every agent that touched a task: the one that started it, and any that added a step. */
 const workers = (task: Task): string[] => [...new Set([task.origin.session, ...task.steps.map((step) => step.by)].filter(Boolean))]
 
+/** Every session the viewer reads chat state for, so a handoff's new agent has its status too. */
+export function liveSessions(tasks: Task[]): string[] {
+  return [...new Set(tasks.flatMap((task) => workers(task)))]
+}
+
 function headings(): Exclude<Selectable, { kind: "task" }>[] {
   if (mode === "themes")
     return bucket(tasks, (task) => task.group || UNGROUPED).map(([name, own]) => ({ kind: "group", key: groupKey(name), name, tasks: own }))
@@ -291,7 +302,7 @@ const selected = (): Selectable | undefined => selectable(rows()).find((row) => 
 function reload(): void {
   tasks = list()
   names = agentNames()
-  live = readLive([...new Set(tasks.map((task) => task.origin.session).filter(Boolean))])
+  live = readLive(liveSessions(tasks))
   const keys = selectable(rows()).map((row) => row.key)
   if (!keys.includes(highlighted)) highlighted = keys.find((key) => key.includes(">task:")) ?? keys[0] ?? ""
 }

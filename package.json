@@ -25,7 +25,8 @@
     "access": "public"
   },
   "scripts": {
-    "screenshot": "node --no-warnings scripts/screenshot.ts && rsvg-convert -z 2 docs/screenshot.svg -o docs/screenshot.png && rm docs/screenshot.svg"
+    "screenshot": "node --no-warnings scripts/screenshot.ts && rsvg-convert -z 2 docs/screenshot.svg -o docs/screenshot.png && rm docs/screenshot.svg",
+    "test": "node --no-warnings --test test/*.test.ts"
   },
   "engines": {
     "node": ">=24"
